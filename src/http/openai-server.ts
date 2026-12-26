@@ -77,6 +77,7 @@ export async function startOpenAIServer(
     // Stop generating when the client disconnects, or at a stop sequence.
     const controller = new AbortController();
     response.on('close', () => controller.abort());
+    if (response.destroyed) controller.abort(); // it left while we read the request
 
     const events = applyStopSequences(
       engine.generate(chat.generation, controller.signal),

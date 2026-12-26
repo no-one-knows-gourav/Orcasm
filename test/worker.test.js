@@ -8,10 +8,10 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { findPython } from '../dist/system/paths.js';
 
-const script = fileURLToPath(new URL('../python/worker.py', import.meta.url));
+const scriptOf = (name) => fileURLToPath(new URL(`../python/${name}`, import.meta.url));
 
-async function runWithoutModel(contextsFolder) {
-  const worker = spawn(findPython(), [script, 'no/such-model', contextsFolder], {
+async function runWithoutModel(contextsFolder, name = 'mlx_worker.py') {
+  const worker = spawn(findPython(), ['-B', scriptOf(name), 'no/such-model', contextsFolder], {
     env: { ...process.env, HF_HUB_OFFLINE: '1' },
   });
   let output = '';
@@ -23,11 +23,13 @@ async function runWithoutModel(contextsFolder) {
 }
 
 // Python once aborted here, and macOS showed "Python quit unexpectedly".
-test('a model that cannot load ends the worker without a crash', async () => {
-  const { code, signal, output, errorOutput } = await runWithoutModel('/nonexistent');
-  assert.deepEqual({ code, signal }, { code: 1, signal: null }, errorOutput);
-  assert.equal(JSON.parse(output).type, 'error');
-});
+for (const name of ['mlx_worker.py', 'coreml_worker.py']) {
+  test(`a model that cannot load ends ${name} without a crash`, async () => {
+    const { code, signal, output, errorOutput } = await runWithoutModel('/nonexistent', name);
+    assert.deepEqual({ code, signal }, { code: 1, signal: null }, errorOutput);
+    assert.equal(JSON.parse(output).type, 'error');
+  });
+}
 
 test('contexts of dead workers are deleted, and nothing else', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'orcasm-'));

@@ -1,6 +1,8 @@
 // Turns the list of events into what the page shows. There is no other state,
 // so showing an earlier moment means applying fewer events.
 
+export const TASK_TITLE = 'Your task';
+
 export function createState(graph) {
   return {
     status: 'idle', // idle, running, ended
@@ -11,6 +13,7 @@ export function createState(graph) {
     nodes: new Map(graph.nodes.map((node) => [node.name, createNode()])),
     edges: graph.edges.map(({ from, to, channel }) => ({ from, to, channel, count: 0, lastAt: null })),
     first: graph.nodes[0].name,
+    thread: [], // the entries of all nodes, in order
   };
 }
 
@@ -41,11 +44,11 @@ export function applyEvent(state, event) {
   switch (event.type) {
     case 'start':
       state.status = 'running';
-      addEntry(state.nodes.get(state.first), 'received', 'Your task', event.prompt);
+      addEntry(state, state.first, 'received', TASK_TITLE, event.prompt);
       break;
     case 'state':
       if (event.state === 'QUEUED') {
-        node.answer = { kind: 'wrote', title: 'Wrote', text: '', tokens: 0, queuedAt: event.at };
+        node.answer = { kind: 'wrote', node: event.node, title: 'Wrote', text: '', tokens: 0, queuedAt: event.at };
         node.answers.push(node.answer);
       }
       if (['DONE', 'CANCELLED', 'FAILED'].includes(event.state)) {
@@ -58,6 +61,7 @@ export function applyEvent(state, event) {
       const { answer } = node;
       if (answer.tokens === 0) {
         node.entries.push(answer);
+        state.thread.push(answer);
         answer.firstAt = event.at;
         answer.waited = event.at - answer.queuedAt;
       }
@@ -80,11 +84,11 @@ export function applyEvent(state, event) {
       const edge = state.edges.find((e) => e.from === from && e.to === to && e.channel === channel);
       edge.count++;
       edge.lastAt = event.at;
-      addEntry(state.nodes.get(to), 'received', `From ${from}`, text);
+      addEntry(state, to, 'received', `From ${from}`, text);
       break;
     }
     case 'action':
-      addEntry(node, event.ok ? 'did' : 'failed', `${event.action} ${event.target}`, event.result);
+      addEntry(state, event.node, event.ok ? 'did' : 'failed', `${event.action} ${event.target}`, event.result);
       node.actions.push(event);
       break;
     case 'gate':
@@ -95,7 +99,7 @@ export function applyEvent(state, event) {
     case 'decision':
       state.openGates = state.openGates.filter((gate) => gate.id !== event.id);
       Object.assign(node.decisions.at(-1), { at: event.at, approved: event.approved });
-      addEntry(node, event.approved ? 'did' : 'failed', event.approved ? 'You approved' : 'You rejected', '');
+      addEntry(state, event.node, event.approved ? 'did' : 'failed', event.approved ? 'You approved' : 'You rejected', '');
       setState(node, event.approved ? 'APPROVED' : 'REJECTED', event.at);
       break;
     case 'pressure':
@@ -129,10 +133,10 @@ function setState(node, state, at) {
   }
 }
 
-function addEntry(node, kind, title, text) {
-  const entry = { kind, title, text };
-  node.entries.push(entry);
-  return entry;
+function addEntry(state, node, kind, title, text) {
+  const entry = { kind, node, title, text };
+  state.nodes.get(node).entries.push(entry);
+  state.thread.push(entry);
 }
 
 /** One line about an event, for the timeline. */
@@ -192,6 +196,22 @@ export function stateLabel(state) {
 }
 
 // --- Measurements, calculated from the state
+
+const SPEED_WINDOW_MS = 1500; // "now" means the average over this time
+
+/** How many tokens a node writes per second at this moment. */
+export function speedNow({ tokenTimes, state }, now) {
+  if (state !== 'RUNNING') return 0;
+  const recent = tokenTimes.slice(-200).filter((at) => at > now - SPEED_WINDOW_MS);
+  if (recent.length < 2) return 0;
+  // Right after the start, the window is not full yet.
+  return (recent.length * 1000) / Math.max(250, Math.min(SPEED_WINDOW_MS, now - recent[0]));
+}
+
+/** Writing speed of a whole answer, or null if it is too short to tell. */
+export function speedOfAnswer({ tokens, firstAt, lastAt }) {
+  return tokens > 5 && lastAt > firstAt ? ((tokens - 1) * 1000) / (lastAt - firstAt) : null;
+}
 
 const WAITING_STATES = ['QUEUED', 'SUSPENDED', 'EVICTED'];
 

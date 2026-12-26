@@ -13,7 +13,7 @@ import {
   toHttpError,
 } from '../http/helpers.js';
 import { WEB_FOLDER } from '../system/paths.js';
-import type { GraphDescription, TimedEvent } from './events.js';
+import type { GraphDescription, TimedEvent } from '../runtime/events.js';
 import type { Session } from './session.js';
 
 export interface DevServerOptions {
@@ -35,7 +35,22 @@ export interface DevServer {
 }
 
 // Only these files are served, so no request can reach any other file.
-const SCRIPTS = ['app', 'approval', 'charts', 'diff', 'dom', 'iso', 'layout', 'panels', 'scene', 'state'];
+const SCRIPTS = [
+  'app',
+  'approval',
+  'charts',
+  'diff',
+  'dom',
+  'drag',
+  'hud',
+  'iso',
+  'layout',
+  'panels',
+  'permissions',
+  'scene',
+  'state',
+  'styles',
+];
 const FILES: Record<string, [file: string, type: string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
@@ -122,7 +137,7 @@ export async function startDevServer(options: DevServerOptions): Promise<DevServ
     const header = { type: 'graph', graph, folder, canRun: session !== null };
     response.write(`${JSON.stringify(header)}\n`);
 
-    const closed = once(response, 'close');
+    const closed = once(response, 'close').catch(() => {});
     let events: TimedEvent[] = [];
     let sent = 0;
     while (!response.destroyed) {

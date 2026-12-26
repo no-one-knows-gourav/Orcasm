@@ -2,15 +2,12 @@
 // whatever is selected in the scene.
 import { barChart, laneChart, timeChart } from './charts.js';
 import { create, createFold, formatMB, formatNumber, formatSeconds, setText } from './dom.js';
+import { createHud, ENGINE_NAMES } from './hud.js';
 import { toolsOf } from './layout.js';
+import { permissionsOf } from './permissions.js';
 import { TOOL_NAMES, toolOf } from './scene.js';
-import { inferenceTime, stateLabel, timeOfAnswer, tokenRate, totalMemory } from './state.js';
+import { inferenceTime, speedOfAnswer, stateLabel, timeOfAnswer, tokenRate, totalMemory } from './state.js';
 
-const ENGINE_NAMES = {
-  'metal-gpu': 'GPU (Metal)',
-  'ane-coreml': 'Neural Engine',
-  'cpu-efficiency': 'CPU, efficiency cores',
-};
 const ANSWER_PARTS = [
   { label: 'Waiting', className: 'series-waiting' },
   { label: 'Reading', className: 'series-reading' },
@@ -88,16 +85,15 @@ function activity(title) {
   };
 }
 
-function describeSpeed({ tokens, waited, firstAt, lastAt }) {
-  if (!tokens) return '';
-  return tokens > 5 && lastAt > firstAt ? `${speed({ tokens, firstAt, lastAt }).toFixed(0)} tokens/s` : `after ${formatSeconds(waited)}`;
+function describeSpeed(answer) {
+  if (!answer.tokens) return '';
+  const speed = speedOfAnswer(answer);
+  return speed === null ? `after ${formatSeconds(answer.waited)}` : `${speed.toFixed(0)} tokens/s`;
 }
-
-const speed = ({ tokens, firstAt, lastAt }) => ((tokens - 1) * 1000) / (lastAt - firstAt);
 
 /** Average writing speed over all answers, or null. */
 function averageSpeed(answers) {
-  const measured = answers.filter(({ tokens, firstAt, lastAt }) => tokens > 5 && lastAt > firstAt);
+  const measured = answers.filter((answer) => speedOfAnswer(answer) !== null);
   const time = measured.reduce((sum, { firstAt, lastAt }) => sum + lastAt - firstAt, 0);
   return time > 0 ? (measured.reduce((sum, { tokens }) => sum + tokens - 1, 0) * 1000) / time : null;
 }
@@ -112,6 +108,8 @@ function overview(graph, folder) {
   const agents = graph.nodes.filter((node) => node.kind === 'agent');
   const capable = (test) => names(agents.filter((agent) => test(agent.capabilities)).map(({ name }) => name));
   const numbers = tiles('Counts', ['Messages', 'File changes', 'Commands', 'Answers'], createFold);
+  const hud = createHud(graph);
+  const chip = createFold('Chip', [hud.element], { open: true });
   const byAgent = barChart({
     title: 'Tokens by agent',
     parts: [{ label: 'Tokens', className: 'series-writing' }],
@@ -145,11 +143,12 @@ function overview(graph, folder) {
   ]);
   const hint = create('p', 'hint', 'Click anything in the scene for details.');
   return {
-    right: [byAgent.element, numbers.element, safety, about, hint],
+    right: [...(agents.length ? [chip] : []), byAgent.element, numbers.element, safety, about, hint],
     bottom: [lanes.element, tokens.element, memory.element],
     update(state) {
       const duration = durationOf(state);
       const nodes = [...state.nodes.values()];
+      hud.update(state);
       const actions = nodes.flatMap((node) => node.actions);
       numbers.update([
         formatNumber(sum(state.edges, ({ count }) => count)),
@@ -171,8 +170,7 @@ function overview(graph, folder) {
 // --- One agent
 
 function agentPanels(graph, agent) {
-  const { name, capabilities, resources } = agent;
-  const { fsRead, fsWrite, allowExec, allowNetwork } = capabilities;
+  const { name, resources } = agent;
   const numbers = tiles('Now', ['State', 'Inference', 'Token speed', 'First word', 'Tokens read', 'Written']);
   const tokens = timeChart({ title: 'Token activity', note: 'per second', format: (v) => `${v.toFixed(1)} tokens/s` });
   const times = barChart({ title: 'Time per answer', parts: ANSWER_PARTS, format: formatSeconds });
@@ -199,12 +197,7 @@ function agentPanels(graph, agent) {
     }),
   ]);
   const rights = createFold('Permissions', [
-    permissions([
-      ['Read files', fsRead.length > 0, fsRead.join(', ') || 'none'],
-      ['Change files', fsWrite.length > 0, fsWrite.join(', ') || 'none'],
-      ['Run commands', allowExec, allowExec ? 'in a sandbox' : 'not allowed'],
-      ['Use the network', allowExec && allowNetwork, allowNetwork ? (allowExec ? 'through its commands' : 'needs commands') : 'blocked'],
-    ]),
+    permissions(permissionsOf(agent).map(({ label, level, detail }) => [label, level === 'allowed', detail])),
   ]);
   const instructions = createFold('Instructions', [create('pre', 'instructions', agent.instructions || 'none')]);
   return {

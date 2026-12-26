@@ -69,3 +69,22 @@ test('invisible characters cannot hide anything', () => {
   }
   assert.ok(!formatApproval(describe({ text: '\x1b[2J' })).includes('\x1b'));
 });
+
+test('scripts of other package managers are explained as well', (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'orcasm-'));
+  t.after(() => rmSync(folder, { recursive: true }));
+  writeFileSync(join(folder, 'package.json'), JSON.stringify({ scripts: { check: 'node t.js' } }));
+  for (const command of ['pnpm run check', 'yarn run check', 'bun run check', 'npm --silent run -s check']) {
+    const gate = new HumanGateNode('gate', { message: 'OK?', command });
+    const graph = defineGraph('g', (g) => g.add(gate));
+    const request = describeApproval({ graph, gate, from: 'x', text: '', changes: [], commandsRun: [], folder });
+    assert.deepEqual(request.scripts, [{ name: 'check', command: 'node t.js' }], command);
+  }
+});
+
+test('invisible characters are shown, but emoji and scripts that need them stay intact', () => {
+  for (const reveal of [revealHidden, revealInBrowser]) {
+    assert.equal(reveal('a\u00adb\u{e0041}'), 'a<U+00AD>b<U+E0041>');
+    assert.equal(reveal('👩\u200d💻 ❤\ufe0f क्\u200dष'), '👩\u200d💻 ❤\ufe0f क्\u200dष');
+  }
+});

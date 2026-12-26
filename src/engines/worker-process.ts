@@ -13,7 +13,7 @@ const STARTUP_ID = 0; // the worker's first message, sent once it has loaded
 
 /**
  * One running worker program. We write messages to its standard input and
- * read messages from its standard output. See python/worker.py.
+ * read messages from its standard output. See python/worker_base.py.
  */
 export class WorkerProcess {
   /** Resolves once the model is loaded. */
@@ -28,6 +28,7 @@ export class WorkerProcess {
   // Generations that want their next token, until the message is sent.
   #wantNext: number[] = [];
   #errorOutput = '';
+  #ending = '';
   #lastId = STARTUP_ID;
 
   constructor([program, ...args]: [string, ...string[]]) {
@@ -37,6 +38,9 @@ export class WorkerProcess {
     });
     this.#exited = new Promise((resolve) => this.#child.on('close', () => resolve()));
 
+    this.#child.on('exit', (code, signal) => {
+      this.#ending = signal ? ` by ${signal}` : code ? ` with exit code ${code}` : '';
+    });
     this.#child.stderr.setEncoding('utf8').on('data', (text: string) => {
       this.#errorOutput = (this.#errorOutput + text).slice(-ERROR_OUTPUT_LENGTH);
     });
@@ -153,7 +157,7 @@ export class WorkerProcess {
   }
 
   #stoppedError(): Error {
-    return new Error(`Model process stopped. ${this.#errorOutput}`.trim());
+    return new Error(`The model's process was stopped${this.#ending}. ${this.#errorOutput}`.trim());
   }
 }
 

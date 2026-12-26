@@ -1,10 +1,13 @@
 // Moves a long conversation out of memory for an urgent task, then continues it.
 //   node examples/evict.js
 import { createRequest } from '../dist/engines/engine.js';
-import { MlxEngine } from '../dist/engines/mlx-engine.js';
+import { WorkerEngine } from '../dist/engines/worker-engine.js';
 import { Scheduler } from '../dist/scheduler/scheduler.js';
 
-const engine = new MlxEngine({ model: 'mlx-community/Qwen2.5-Coder-1.5B-Instruct-4bit' });
+const engine = new WorkerEngine({
+  target: 'metal-gpu',
+  model: 'mlx-community/Qwen2.5-Coder-1.5B-Instruct-4bit',
+});
 const scheduler = new Scheduler(engine, { maxInMemory: 1 }); // room for one task only
 const never = new AbortController().signal;
 const started = performance.now();

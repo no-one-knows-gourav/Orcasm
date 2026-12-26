@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Haiku studio</title>
+  <link rel="icon" href="data:,">
+  <style>
+    body { margin: 0 auto; max-width: 1100px; padding: 1.5rem; background: #14161a; color: #edf0f2; font: 17px Nunito, ui-rounded, system-ui; }
+    form { display: flex; gap: .5rem; margin-bottom: 1rem; }
+    input { flex: 1; font: inherit; padding: .5rem .8rem; border-radius: 8px; border: 1px solid #373c44; background: #23262b; color: inherit; }
+    button { font: inherit; font-weight: 700; padding: .5rem 1.2rem; border: 0; border-radius: 8px; background: #19c9a8; color: #06251f; cursor: pointer; }
+    main { display: grid; grid-template-columns: 1fr 380px; gap: 1rem; align-items: start; }
+    orcasm-topology-canvas { border-radius: 12px; }
+    orcasm-stream-thread { max-height: 22rem; }
+    main > div { display: grid; gap: 1rem; min-width: 0; }
+  </style>
+
+  <h1>Haiku studio</h1>
+  <form><input value="the sea in winter" aria-label="Topic"><button>Write</button></form>
+  <main>
+    <div>
+      <orcasm-topology-canvas></orcasm-topology-canvas>
+      <orcasm-permission-matrix></orcasm-permission-matrix>
+    </div>
+    <div>
+      <orcasm-human-gate-card></orcasm-human-gate-card>
+      <orcasm-hardware-hud></orcasm-hardware-hud>
+      <orcasm-stream-thread></orcasm-stream-thread>
+    </div>
+  </main>
+
+  <script type="module">
+    // With a bundler such as Vite, this is: import { TeamStore } from 'orcasm/ui'
+    import { TeamStore } from './ui/ui.js';
+
+    const headers = { authorization: `Bearer ${location.hash.slice(1)}` };
+    const post = (path, body) => fetch(path, { method: 'POST', headers, body: JSON.stringify(body) });
+
+    document.querySelector('form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      post('/run', { prompt: document.querySelector('input').value });
+    });
+    document.addEventListener('orcasm-decide', (event) => post('/decide', event.detail));
+
+    // The first line describes the team. Every other one is something that happened.
+    let store = null;
+    let rest = '';
+    const { body } = await fetch('/events', { headers });
+    const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+    for (let part; !(part = await reader.read()).done; ) {
+      const lines = (rest + part.value).split('\n');
+      rest = lines.pop();
+      for (const line of lines.map((each) => JSON.parse(each))) {
+        if (store) {
+          store.add(line);
+        } else {
+          store = new TeamStore(line);
+          const names = ['topology-canvas', 'human-gate-card', 'stream-thread', 'hardware-hud', 'permission-matrix'];
+          for (const name of names) document.querySelector(`orcasm-${name}`).store = store;
+        }
+      }
+    }
+  </script>
+</html>

@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, relative, resolve } from 'node:path';
 import type { Capabilities } from '../graph/nodes.js';
-import { runSandboxed } from '../security/sandbox.js';
+import { runSandboxed, type Access } from '../security/sandbox.js';
 import type { ProcessResult } from '../system/run-process.js';
 
 /** Something that an agent asks us to do, by writing a tag in its answer. */
@@ -29,7 +29,11 @@ export interface FileChange {
 export interface ActionContext {
   folder: string;
   capabilities: Required<Capabilities>;
+  /** See SandboxOptions. */
+  access?: Access;
   signal: AbortSignal;
+  /** The longest file or output that the agent can take in. Default: 64 KB. */
+  maxOutputBytes?: number;
   /** Full paths of the files whose content the agent has seen. We add to it. */
   seenFiles: Set<string>;
 }
@@ -129,8 +133,9 @@ export async function findMissingReads(
   for (const { type, target } of actions) {
     const path = resolve(context.folder, target);
     if ((type !== 'write' && type !== 'edit') || context.seenFiles.has(path)) continue;
-    const { exitCode } = await runSandboxed('/bin/cat', [path], context);
-    if (exitCode === 0) targets.add(target); // it exists, and may be read
+    const { exitCode, outputWasCut, isText } = await runSandboxed('/bin/cat', [path], context);
+    // It exists, and the agent may and can read it.
+    if (exitCode === 0 && !outputWasCut && isText) targets.add(target);
   }
   return [...targets].map((target) => ({ type: 'read', target }));
 }
@@ -172,9 +177,9 @@ export async function runAction(
     case 'read':
       return readFile(path, context);
     case 'write':
-      return changeFile(path, action.target, () => action.content, context);
+      return changeFile(path, () => action.content, context);
     case 'edit':
-      return changeFile(path, action.target, (old) => applyEdit(old, action), context);
+      return changeFile(path, (old) => applyEdit(old, action), context);
     case 'run':
       if (!context.capabilities.allowExec) {
         return { ok: false, text: 'You are not allowed to run commands' };
@@ -185,9 +190,12 @@ export async function runAction(
   }
 }
 
+const NOT_TEXT = 'This is not a text file (UTF-8)';
+
 async function readFile(path: string, context: ActionContext): Promise<ActionResult> {
   const result = await runSandboxed('/bin/cat', [path], context);
   if (result.outputWasCut) return { ok: false, text: 'This file is too large to read' };
+  if (!result.isText) return { ok: false, text: NOT_TEXT };
   if (result.exitCode === 0) context.seenFiles.add(path);
   return toResult(result);
 }
@@ -195,26 +203,39 @@ async function readFile(path: string, context: ActionContext): Promise<ActionRes
 /** Returns the new content, or a problem to tell the agent about. */
 type Change = (old: string | null) => string | { problem: string };
 
-async function changeFile(
+// Changes wait for each other. If two agents edited a file at the same moment,
+// both would start from the old content, and one change would be lost.
+let lastChange: Promise<unknown> = Promise.resolve();
+
+function changeFile(...args: Parameters<typeof changeFileNow>): Promise<ActionResult> {
+  const result = lastChange.then(() => changeFileNow(...args));
+  lastChange = result.catch(() => {});
+  return result;
+}
+
+async function changeFileNow(
   path: string,
-  target: string,
   change: Change,
   context: ActionContext,
 ): Promise<ActionResult> {
   // The old content is also shown to the person who reviews the change. We
   // read it in the sandbox too, or a symbolic link could trick us into
   // revealing some other file.
-  const old = await runSandboxed('/bin/cat', [path], {
-    ...context,
-    capabilities: {
-      fsRead: context.capabilities.fsWrite,
-      fsWrite: [],
-      allowExec: false,
-      allowNetwork: false,
-    },
-    maxOutputBytes: 1024 * 1024,
-  });
+  const readWritable = () =>
+    runSandboxed('/bin/cat', [path], {
+      ...context,
+      capabilities: {
+        fsRead: context.capabilities.fsWrite,
+        fsWrite: [],
+        allowExec: false,
+        allowNetwork: false,
+      },
+      access: context.access && { ...context.access, read: context.access.write, write: [] },
+      maxOutputBytes: 1024 * 1024,
+    });
+  const old = await readWritable();
   if (old.outputWasCut) return { ok: false, text: 'This file is too large to change' };
+  if (old.exitCode === 0 && !old.isText) return { ok: false, text: NOT_TEXT };
   const before = old.exitCode === 0 ? old.output : null;
   const after = change(before);
   if (typeof after !== 'string') return { ok: false, text: after.problem };
@@ -222,13 +243,22 @@ async function changeFile(
   const folder = await runSandboxed('/bin/mkdir', ['-p', dirname(path)], context);
   if (folder.exitCode !== 0) return toResult(folder);
   const written = await runSandboxed('/usr/bin/tee', [path], { ...context, input: after });
-  if (written.exitCode !== 0) return toResult(written);
+  // The same file always gets the same name, however the agent wrote it.
+  const inFolder = relative(context.folder, path);
+  const name = inFolder.startsWith('..') ? path : inFolder;
+  if (written.exitCode !== 0) {
+    // For example, the disk is full. Part of the file may have been written.
+    const now = await readWritable();
+    const changed = now.exitCode === 0 && now.output !== before;
+    const change = changed ? { path: name, before, after: now.output } : undefined;
+    return { ...toResult(written), change };
+  }
   context.seenFiles.add(path);
   return {
     ok: true,
     // Without the second sentence, small models keep reading and writing.
     text: 'Saved. If the task is finished, answer in one sentence without any tags.',
-    change: { path: target, before, after },
+    change: { path: name, before, after },
   };
 }
 
@@ -248,7 +278,8 @@ function applyEdit(
 }
 
 function toResult(result: ProcessResult): ActionResult {
-  const { exitCode, output, timedOut } = result;
+  const { exitCode, timedOut } = result;
+  const output = result.outputWasCut ? `(only the end is shown)\n${result.output}` : result.output;
   if (timedOut) return { ok: false, text: `${output}\nStopped: it took too long` };
   if (exitCode === 0) return { ok: true, text: output || '(empty)' };
   return { ok: false, text: output || `Failed with exit code ${exitCode}` };

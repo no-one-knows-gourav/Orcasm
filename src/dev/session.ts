@@ -1,14 +1,16 @@
 import type { Graph } from '../graph/graph.js';
-import { runGraph } from '../runtime/run-graph.js';
-import type { Scheduler } from '../scheduler/scheduler.js';
+import { runWithEvents } from '../runtime/run-with-events.js';
+import type { TaskRunner } from '../scheduler/scheduler.js';
 import type { MemoryPressure } from '../system/memory-monitor.js';
-import type { SessionEvent, TimedEvent } from './events.js';
+import type { SessionEvent, TimedEvent } from '../runtime/events.js';
 
 export interface SessionOptions {
   graph: Graph;
-  scheduler: Scheduler;
+  scheduler: TaskRunner;
   /** The project folder that agents work in. */
   folder: string;
+  /** Files that no agent may change. */
+  protect?: string[];
   /** Called for every event, for example to record it. */
   onEvent?: (event: TimedEvent) => void;
 }
@@ -22,7 +24,7 @@ export class Session {
   readonly #openGates = new Map<number, (approved: boolean) => void>();
   #changed = Promise.withResolvers<void>();
   #lastGateId = 0;
-  #startedAt = 0;
+  #addToRun: ((event: SessionEvent) => void) | null = null;
   #pressure: MemoryPressure = 'normal';
   #run: { stop: AbortController; finished: Promise<void> } | null = null;
 
@@ -39,7 +41,6 @@ export class Session {
   start(prompt: string): boolean {
     if (this.#run) return false;
     this.events = [];
-    this.#startedAt = performance.now();
     const stop = new AbortController();
     this.#run = { stop, finished: this.#execute(prompt, stop.signal) };
     return true;
@@ -63,49 +64,47 @@ export class Session {
   setMemoryPressure(level: MemoryPressure): void {
     this.#pressure = level;
     this.#options.scheduler.setMemoryPressure(level);
-    if (this.#run) this.#add({ type: 'pressure', level });
+    this.#addToRun?.({ type: 'pressure', level });
   }
 
   /** Never throws. */
   async #execute(prompt: string, signal: AbortSignal): Promise<void> {
-    const { graph, scheduler, folder } = this.#options;
-    this.#add({ type: 'start', prompt });
-    if (this.#pressure !== 'normal') this.#add({ type: 'pressure', level: this.#pressure });
-
-    let end: SessionEvent;
+    const { graph, scheduler, folder, protect } = this.#options;
+    let end: TimedEvent | null = null;
     try {
-      const { reason } = await runGraph(graph, {
+      await runWithEvents(graph, {
         scheduler,
         folder,
+        protect,
         prompt,
         signal,
-        onEvent: (event) => this.#add(event),
-        onGate: async (request) => {
-          const node = request.gate;
-          const id = ++this.#lastGateId;
+        nextGateId: () => ++this.#lastGateId,
+        onStart: (add) => {
+          this.#addToRun = add;
+          if (this.#pressure !== 'normal') add({ type: 'pressure', level: this.#pressure });
+        },
+        // The "end" is announced below, when a new run can be started.
+        onEvent: (event) => (event.type === 'end' ? (end = event) : this.#add(event)),
+        onApproval: async (_request, id) => {
           const { promise, resolve } = Promise.withResolvers<boolean>();
           this.#openGates.set(id, resolve);
-          this.#add({ type: 'gate', id, node, request });
           const approved = await promise;
           this.#openGates.delete(id);
-          this.#add({ type: 'decision', id, node, approved });
-          return approved ? request.text : null;
+          return approved;
         },
       });
-      end = { type: 'end', reason, error: null };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      end = { type: 'end', reason: 'failed', error: message };
+    } catch {
+      // The "end" event says what went wrong.
     }
     this.#openGates.clear();
+    this.#addToRun = null;
     this.#run = null;
-    this.#add(end);
+    if (end) this.#add(end);
   }
 
-  #add(event: SessionEvent): void {
-    const timed = { at: Math.round(performance.now() - this.#startedAt), ...event };
-    this.events.push(timed);
-    this.#options.onEvent?.(timed);
+  #add(event: TimedEvent): void {
+    this.events.push(event);
+    this.#options.onEvent?.(event);
     this.#changed.resolve();
     this.#changed = Promise.withResolvers();
   }

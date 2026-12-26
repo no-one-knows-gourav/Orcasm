@@ -1,13 +1,16 @@
-import { createApproval } from './approval.js';
+import { updateApprovals } from './approval.js';
 import { byId, create, formatMB, formatNumber, formatSeconds, setText } from './dom.js';
+import { enableDragging } from './drag.js';
 import { createPanels } from './panels.js';
 import { createScene } from './scene.js';
-import { applyEvent, createState, describeEnding, describeEvent, stateAfter } from './state.js';
+import { applyEvent, createState, describeEnding, describeEvent, speedNow, stateAfter } from './state.js';
+import { getStyles } from './styles.js';
+
+document.adoptedStyleSheets = [getStyles()];
 
 const RETRY_MS = 2000;
 const REDRAW_MS = 80; // many events in a short time cost only one redraw
 const CLOCK_MS = 250;
-const SPEED_WINDOW_MS = 1500; // "now" means the average over this time
 
 const key = location.hash.slice(1);
 let info = null; // the graph, and what we may do with it
@@ -134,20 +137,12 @@ function render() {
   if (position === null && live.status === 'running' && connected) {
     live.now = Math.max(live.now, performance.now() - startedAt);
   }
-  const speeds = new Map([...shown.nodes].map(([name, node]) => [name, speedNow(node)]));
+  const speeds = new Map([...shown.nodes].map(([name, node]) => [name, speedNow(node, shown.now)]));
   scene.update(shown, speeds, selected);
   renderKeyFigures(speeds);
   renderGates();
   panels.update(shown);
   renderTimeline();
-}
-
-function speedNow({ tokenTimes, state }) {
-  if (state !== 'RUNNING') return 0;
-  const recent = tokenTimes.slice(-200).filter((at) => at > shown.now - SPEED_WINDOW_MS);
-  if (recent.length < 2) return 0;
-  // Right after the start, the window is not full yet.
-  return (recent.length * 1000) / Math.max(250, Math.min(SPEED_WINDOW_MS, shown.now - recent[0]));
 }
 
 function renderStatus() {
@@ -182,24 +177,13 @@ function renderKeyFigures(speeds) {
 }
 
 function renderGates() {
-  const container = byId('gates');
-  const wanted = shown.openGates.map((gate) => String(gate.id));
-  for (const element of [...container.children]) {
-    if (!wanted.includes(element.dataset.id)) element.remove();
-  }
-  for (const gate of shown.openGates) {
-    let element = [...container.children].find((each) => each.dataset.id === String(gate.id));
-    if (!element) {
-      const continues = info.graph.edges.some((edge) => edge.from === gate.node);
-      element = createApproval(gate, continues, (approved) => post('/api/decide', { id: gate.id, approved }));
-      element.dataset.id = gate.id;
-      container.append(element);
-      element.scrollIntoView(); // the question and the warnings come first
-    }
+  updateApprovals(byId('gates'), {
+    state: shown,
+    graph: info.graph,
     // Only the present can be decided, not a moment in the past.
-    const canDecide = info.canRun && connected && position === null;
-    element.querySelectorAll('button').forEach((button) => (button.disabled = !canDecide));
-  }
+    canDecide: info.canRun && connected && position === null,
+    decide: (id, approved) => post('/api/decide', { id, approved }),
+  });
 }
 
 // --- Going back in time
@@ -261,26 +245,8 @@ byId('zoom-in').addEventListener('click', () => scene?.setZoom(1.25));
 byId('zoom-out').addEventListener('click', () => scene?.setZoom(0.8));
 byId('zoom-fit').addEventListener('click', () => scene?.setZoom(null));
 
-// Drag the floor to move around. A click without dragging closes the details.
 const viewport = byId('viewport');
-let drag = null;
-viewport.addEventListener('pointerdown', (event) => {
-  if (event.button !== 0 || event.target.closest('.thing')) return;
-  drag = { x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop, moved: false };
-  viewport.setPointerCapture(event.pointerId);
-});
-viewport.addEventListener('pointermove', (event) => {
-  if (!drag) return;
-  const [dx, dy] = [event.clientX - drag.x, event.clientY - drag.y];
-  drag.moved ||= Math.hypot(dx, dy) > 4;
-  viewport.scrollLeft = drag.left - dx;
-  viewport.scrollTop = drag.top - dy;
-});
-viewport.addEventListener('pointerup', () => {
-  if (drag && !drag.moved && selected !== null) select(null);
-  drag = null;
-});
-viewport.addEventListener('pointercancel', () => (drag = null));
+enableDragging(viewport, () => selected !== null && select(null));
 
 new ResizeObserver(() => {
   scene?.resize();

@@ -3,7 +3,24 @@
   "version": "0.1.0",
   "private": true,
   "description": "Multi-agent inference and orchestration for Apple Silicon",
-  "license": "UNLICENSED",
+  "keywords": [
+    "ai-agents",
+    "multi-agent",
+    "local-llm",
+    "mlx",
+    "apple-silicon",
+    "openai-compatible"
+  ],
+  "license": "MIT",
+  "author": "Saigourav Sahoo",
+  "homepage": "https://github.com/no-one-knows-gourav/Orcasm#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/no-one-knows-gourav/Orcasm.git"
+  },
+  "bugs": {
+    "url": "https://github.com/no-one-knows-gourav/Orcasm/issues"
+  },
   "type": "module",
   "os": [
     "darwin"
@@ -18,13 +35,18 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./ui": {
+      "types": "./web/ui.d.ts",
+      "default": "./web/ui.js"
     }
   },
   "bin": {
-    "orcasm": "./dist/cli/index.js"
+    "orcasm": "dist/cli/index.js"
   },
   "files": [
     "dist",
+    "examples/practice-project",
     "native/build",
     "python",
     "web"
@@ -33,7 +55,8 @@
     "clean": "rm -rf dist",
     "build": "npm run clean && tsc && node scripts/build-native.js",
     "prepack": "npm run build",
-    "test": "npm run build && node --test \"test/*.test.js\""
+    "test": "npm run build && node --test \"test/*.test.js\"",
+    "prepublishOnly": "npm test"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

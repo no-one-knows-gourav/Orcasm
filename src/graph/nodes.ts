@@ -1,10 +1,6 @@
+import { ENGINES, type EngineTarget } from '../engines/engine.js';
 import { PRIORITIES, type Priority } from '../scheduler/priority.js';
 import { MemoryBudget } from './memory-budget.js';
-
-const ENGINES = ['metal-gpu', 'ane-coreml', 'cpu-efficiency'] as const;
-
-/** Which part of the chip an agent runs on. */
-export type EngineTarget = (typeof ENGINES)[number];
 
 /**
  * What an agent may touch. Anything left out is denied, and macOS enforces it.
@@ -22,6 +18,7 @@ export interface Capabilities {
 }
 
 export interface AgentConfig {
+  /** Which part of the chip it runs on. */
   engine: EngineTarget;
   /** A Hugging Face model name or a local folder. */
   model: string;
@@ -58,6 +55,9 @@ export class AgentNode {
       throw new Error(`${where}: priority must be one of ${PRIORITIES.join(', ')}`);
     }
     checkText(config.model, `${where}: model`);
+    if (typeof (config.instructions ?? '') !== 'string') {
+      throw new Error(`${where}: instructions must be text`);
+    }
 
     this.name = name;
     this.engine = config.engine;

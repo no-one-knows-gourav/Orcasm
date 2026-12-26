@@ -94,3 +94,7 @@ test('mistakes in a graph are reported', () => {
     assert.throws(() => defineGraph('test', build), message);
   }
 });
+
+test('instructions must be text', () => {
+  assert.throws(() => agent('a', { instructions: ['be nice'] }), /instructions must be text/);
+});

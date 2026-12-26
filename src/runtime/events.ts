@@ -1,7 +1,7 @@
 import type { Channel, Graph } from '../graph/graph.js';
 import type { AgentNode, HumanGateNode } from '../graph/nodes.js';
-import type { ApprovalRequest } from '../runtime/approval.js';
-import type { RunEvent, RunResult } from '../runtime/run-graph.js';
+import type { ApprovalRequest } from './approval.js';
+import type { RunEvent, RunResult } from './run-graph.js';
 import type { MemoryPressure } from '../system/memory-monitor.js';
 
 /** Everything that can happen in a run, as shown in the browser and recorded. */
@@ -37,6 +37,7 @@ type AgentDescription = Pick<
 >;
 type GateDescription = Pick<HumanGateNode, 'kind' | 'name' | 'message' | 'command'>;
 
+/** The graph as plain data, for example to send it to a browser. */
 export function describeGraph(graph: Graph): GraphDescription {
   return {
     name: graph.name,

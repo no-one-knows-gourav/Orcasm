@@ -12,7 +12,7 @@ const HELP = `orcasm ${VERSION}
 Usage: orcasm <command>
 
 Commands:
-  doctor         Check that this Mac is ready to run Orcasm
+  doctor [file]  Check that this Mac is ready to run Orcasm, and the team in a file
   serve          Run a model with an OpenAI-compatible API on localhost
                    -m, --model <name>   Model to load (must be downloaded)
                    -p, --port <number>  Port to listen on (default 8080)
@@ -41,7 +41,9 @@ switch (argument) {
     console.log(VERSION);
     break;
   case 'doctor':
-    process.exitCode = await doctor();
+    await runUntilStopped(async (args) => {
+      process.exitCode = await doctor(args);
+    });
     break;
   case 'serve':
     await runUntilStopped(serve);
@@ -61,7 +63,11 @@ async function runUntilStopped(command: (args: string[]) => Promise<void>): Prom
   try {
     await command(process.argv.slice(3));
   } catch (error) {
-    console.error(error instanceof Error ? error.message : error);
+    const { code, port } = error as { code?: string; port?: number };
+    const problem = error instanceof Error ? error.message : error;
+    console.error(
+      code === 'EADDRINUSE' ? `Port ${port} is in use. Choose another one with --port` : problem,
+    );
     await shutdown(1);
   }
 }

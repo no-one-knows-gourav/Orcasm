@@ -1,15 +1,14 @@
 // Runs a small team with the real model, and asks you to approve the result.
 //   node examples/run-team.js "a function that checks if a word is a palindrome"
 // Add --fake to use the pretend model instead.
-import { createInterface } from 'node:readline/promises';
-import { AgentNode, defineGraph, HumanGateNode, MemoryBudget } from 'orcasm';
-import { installShutdownHandlers, onShutdown, shutdown } from '../dist/cli/shutdown.js';
-import { FakeEngine } from '../dist/engines/fake-engine.js';
-import { MlxEngine } from '../dist/engines/mlx-engine.js';
-import { formatApproval } from '../dist/runtime/approval.js';
-import { runGraph } from '../dist/runtime/run-graph.js';
-import { Scheduler } from '../dist/scheduler/scheduler.js';
-import { watchMemoryPressure } from '../dist/system/memory-monitor.js';
+import {
+  AgentNode,
+  approveInTerminal,
+  defineGraph,
+  HumanGateNode,
+  MemoryBudget,
+  SiliconRuntime,
+} from 'orcasm';
 
 const model = 'mlx-community/Qwen2.5-Coder-1.5B-Instruct-4bit';
 const resources = new MemoryBudget({ maxContextTokens: 8192, softCapMB: 512 });
@@ -30,37 +29,21 @@ const team = defineGraph('write-and-review', (g) => {
 const args = process.argv.slice(2);
 const prompt = args.filter((a) => a !== '--fake').join(' ') || 'a function that adds two numbers';
 
-installShutdownHandlers();
-let engine = new FakeEngine(30);
-if (!args.includes('--fake')) {
-  engine = new MlxEngine({ model });
-  onShutdown(() => engine.close());
-  console.log('Loading the model ...');
-  await engine.start();
+const runtime = new SiliconRuntime({
+  fake: args.includes('--fake'),
+  onLoading: ({ model }) => console.log(`Loading ${model} ...`),
+});
+try {
+  const { reason } = await runtime.run(team, {
+    prompt,
+    maxTokensPerTurn: 400,
+    onApproval: approveInTerminal,
+    onEvent(event) {
+      if (event.type === 'token') process.stdout.write(event.text);
+      if (event.type === 'state') console.log(`\n[${event.node}: ${event.state}]`);
+    },
+  });
+  console.log(`\nFinished: ${reason}`);
+} finally {
+  await runtime.close();
 }
-
-const scheduler = new Scheduler(engine);
-const monitor = watchMemoryPressure({
-  onLevel: (level) => scheduler.setMemoryPressure(level),
-  onError: (error) => console.error(error.message),
-});
-onShutdown(() => monitor.close());
-
-const { reason } = await runGraph(team, {
-  scheduler,
-  prompt,
-  maxTokensPerTurn: 400,
-  onEvent(event) {
-    if (event.type === 'token') process.stdout.write(event.text);
-    if (event.type === 'state') console.log(`\n[${event.node}: ${event.state}]`);
-  },
-  async onGate(request) {
-    const terminal = createInterface({ input: process.stdin, output: process.stdout });
-    terminal.on('SIGINT', () => process.kill(process.pid, 'SIGINT'));
-    const answer = await terminal.question(`\n${formatApproval(request)}\nApprove? (y/n) `);
-    terminal.close();
-    return answer.trim().toLowerCase() === 'y' ? request.text : null;
-  },
-});
-console.log(`\nFinished: ${reason}`);
-await shutdown(0);

@@ -1,7 +1,8 @@
-// A team that fixes the bug in src/math.js. Run it in the browser:
-//   cd examples/practice-project
-//   node ../../dist/cli/index.js dev team.js
-// To bring the bug back afterwards: git checkout src/math.js
+// A team that fixes the bug in src/math.mjs. Run it in the browser:
+//   cd practice-project
+//   npx orcasm dev team.mjs
+// Task: The function multiply in src/math.mjs adds instead of multiplying. Fix it.
+// To bring the bug back afterwards, change a * b to a + b again.
 import { AgentNode, defineGraph, HumanGateNode, MemoryBudget } from 'orcasm';
 
 const model = 'mlx-community/Qwen2.5-Coder-1.5B-Instruct-4bit';
@@ -16,7 +17,7 @@ export const team = defineGraph('fix-and-explain', (g) => {
   });
   const review = new HumanGateNode('review', {
     message: 'Keep this change and run the tests?',
-    command: 'node math.check.js',
+    command: 'node math.check.mjs',
   });
   // These two are equally urgent, so they write at the same time.
   const reporter = agent('reporter', 'Say in one sentence whether the tests passed, and why.');

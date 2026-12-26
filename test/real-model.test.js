@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { createRequest, InvalidRequestError } from '../dist/engines/engine.js';
-import { MlxEngine } from '../dist/engines/mlx-engine.js';
+import { WorkerEngine } from '../dist/engines/worker-engine.js';
 import { Scheduler } from '../dist/scheduler/scheduler.js';
 import { VENV_FOLDER } from '../dist/system/paths.js';
 
@@ -19,7 +19,7 @@ const installed = existsSync(VENV_FOLDER) && existsSync(modelFolder);
 
 describe('real model', { skip: !installed && 'model is not installed' }, () => {
   const contextsFolder = mkdtempSync(join(tmpdir(), 'orcasm-'));
-  const engine = new MlxEngine({ model, contextsFolder });
+  const engine = new WorkerEngine({ target: 'metal-gpu', model, contextsFolder });
   before(() => engine.start());
   after(async () => {
     await engine.close();

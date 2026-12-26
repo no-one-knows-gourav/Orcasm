@@ -86,7 +86,9 @@ function shorten(lines) {
  */
 export function revealHidden(text) {
   return text.replace(
-    /[\0-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g,
-    (character) => `<U+${character.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}>`,
+    // \p{Cf} and \p{DI} are characters without a shape of their own. Three of
+    // them are allowed, because emoji and some languages need them.
+    /(?![\u200c\u200d\ufe0f])[\0-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\p{Cf}\p{DI}]/gu,
+    (character) => `<U+${character.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}>`,
   );
 }

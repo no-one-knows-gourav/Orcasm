@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { AgentNode, defineGraph, HumanGateNode, MemoryBudget } from 'orcasm';
+import { InvalidRequestError } from '../dist/engines/engine.js';
 import { runGraph } from '../dist/runtime/run-graph.js';
 import { Scheduler } from '../dist/scheduler/scheduler.js';
 
@@ -54,6 +56,16 @@ const gate = new HumanGateNode('gate', { message: 'OK?' });
 const gated = defineGraph('gated', (g) => {
   g.connect(a).to(gate).via('HUMAN_CHECKPOINT');
   g.connect(gate).to(b).via('IPC_CONTROL');
+});
+
+test('every request names the engine and the model of its agent', async () => {
+  const other = agent('b', { engine: 'ane-coreml', model: 'n' });
+  const { result, engine } = run(defineGraph('g', (g) => g.connect(a).to(other).via('IPC_CONTROL')));
+  await result;
+  assert.deepEqual(
+    engine.requests.map(({ target, model }) => [target, model]),
+    [['metal-gpu', 'm'], ['ane-coreml', 'n']],
+  );
 });
 
 test('each output becomes the input of the next agent', async () => {
@@ -136,16 +148,6 @@ test('an error in onEvent is reported', async () => {
     throw new Error('bad callback');
   };
   await assert.rejects(run(chain, { onEvent }).result, /onEvent: bad callback/);
-});
-
-test('graphs that cannot run yet are refused', async () => {
-  const other = agent('other', { model: 'another' });
-  const ane = agent('ane', { engine: 'ane-coreml' });
-  await assert.rejects(
-    run(defineGraph('g', (g) => g.connect(a).to(other).via('IPC_CONTROL'))).result,
-    /same model/,
-  );
-  await assert.rejects(run(defineGraph('g', (g) => g.add(ane))).result, /not supported yet/);
 });
 
 /** Gives prepared answers, one after the other. */
@@ -302,4 +304,78 @@ test('a request lists commands that agents ran, until they are approved', async 
   await run(graph, { folder: project(t), scheduler: new Scheduler(engine), onGate }).result;
   assert.deepEqual(requests.map((r) => r.commandsRun), [[{ node: 'runner', command: 'echo hi' }], []]);
   assert.deepEqual(requests.map((r) => r.from), ['runner', 'gate']);
+});
+
+test('agents touch nothing while the command of a gate runs', async (t) => {
+  const folder = project(t);
+  const check = new HumanGateNode('check', {
+    message: 'OK?',
+    command: 'touch started; sleep 0.6; cat a.txt',
+  });
+  const graph = defineGraph('g', (g) => {
+    g.connect(a).to(check).via('HUMAN_CHECKPOINT');
+    g.connect(a).to(editor).via('IPC_CONTROL');
+  });
+  // The editor wants to write while the command is running.
+  const started = () => existsSync(join(folder, 'started'));
+  const engine = {
+    async *generate(request) {
+      const isEditor = request.messages[0].content.startsWith('editor');
+      const isDone = request.messages.at(-1).content.includes('Saved');
+      while (isEditor && !started()) await sleep(10);
+      const text = isEditor && !isDone ? '<edit path="a.txt"><old>old</old><new>new</new></edit>' : 'ok';
+      yield { type: 'token', text };
+      yield { type: 'done', reason: 'stop', promptTokens: 1, completionTokens: 1 };
+    },
+  };
+  const { turns } = await run(graph, { folder, scheduler: new Scheduler(engine) }).result;
+  assert.match(turns.find(({ node }) => node === 'check').text, /Output:\nold/);
+  assert.equal(readFileSync(join(folder, 'a.txt'), 'utf8'), 'new\n');
+});
+
+test('an agent reads a file again after another agent changed it', async (t) => {
+  const folder = project(t);
+  const other = agent('other', { capabilities: { fsRead: ['.'], fsWrite: ['.'] } });
+  const graph = defineGraph('g', (g) => {
+    g.connect(editor).to(other).via('IPC_CONTROL');
+    g.connect(other).to(editor).via('DIAGNOSTIC_REPORT');
+  });
+  const engine = new ScriptedEngine([
+    '<read path="a.txt"/>',
+    'Your turn',
+    '<read path="a.txt"/>',
+    '<write path="a.txt">\nfrom other\n</write>',
+    'Your turn again',
+    '<write path="a.txt">\nblind\n</write>',
+    'I see',
+  ]);
+  const options = { folder, scheduler: new Scheduler(engine), maxTurns: 3 };
+  await run(graph, options).result;
+  assert.equal(engine.requests.at(-1).messages.at(-1).content, 'Result of read "a.txt":\nfrom other\n');
+  assert.equal(readFileSync(join(folder, 'a.txt'), 'utf8'), 'from other\n');
+});
+
+test('a conversation that became too long loses its oldest messages', async () => {
+  const lengths = [];
+  const engine = {
+    async *generate({ messages }) {
+      lengths.push(messages.length);
+      if (messages.length > 4) throw new InvalidRequestError('too long');
+      yield { type: 'token', text: messages.at(-1).content + '!' };
+      yield { type: 'done', reason: 'stop', promptTokens: 1, completionTokens: 1 };
+    },
+  };
+  const { result } = run(loop, { scheduler: new Scheduler(engine), maxTurns: 6 });
+  const { turns } = await result;
+  assert.equal(turns.at(-1).text, 'task!!!!!!');
+  assert.deepEqual(lengths, [2, 2, 4, 4, 6, 4, 6, 4]);
+});
+
+test('a task that is too long by itself is an error', async () => {
+  const engine = {
+    async *generate() {
+      throw new InvalidRequestError('too long');
+    },
+  };
+  await assert.rejects(run(chain, { scheduler: new Scheduler(engine) }).result, /a: too long/);
 });

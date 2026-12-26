@@ -1,9 +1,12 @@
 // Asks four agents one by one, and then all together: node examples/batch.js
 import { createRequest } from '../dist/engines/engine.js';
-import { MlxEngine } from '../dist/engines/mlx-engine.js';
+import { WorkerEngine } from '../dist/engines/worker-engine.js';
 import { Scheduler } from '../dist/scheduler/scheduler.js';
 
-const engine = new MlxEngine({ model: 'mlx-community/Qwen2.5-Coder-1.5B-Instruct-4bit' });
+const engine = new WorkerEngine({
+  target: 'metal-gpu',
+  model: 'mlx-community/Qwen2.5-Coder-1.5B-Instruct-4bit',
+});
 const topics = ['volcanoes', 'black holes', 'photosynthesis', 'the Roman empire'];
 const never = new AbortController().signal;
 

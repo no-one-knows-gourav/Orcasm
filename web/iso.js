@@ -140,7 +140,7 @@ export function taskModel() {
     createSvg('ellipse', { class: 'stand', cx: 0, cy: 6, rx: 46, ry: 24 }),
     createSvg('ellipse', { class: 'stand upper', cx: 0, cy: 0, rx: 46, ry: 24 }),
     createSvg('ellipse', { class: 'ring', cx: 0, cy: 0, rx: 38, ry: 19 }),
-    createSvg('circle', { class: 'ball', cx: 0, cy: -38, r: 30 }),
+    createSvg('circle', { class: 'ball', fill: 'url(#ball)', cx: 0, cy: -38, r: 30 }),
     createSvg('path', { class: 'sign', d: 'M-8,-51 L14,-38 L-8,-25 Z' }),
   ]);
 }

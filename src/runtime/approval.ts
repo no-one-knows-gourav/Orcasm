@@ -119,6 +119,9 @@ function joinNames(names: string[]): string {
     : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 }
 
+const SCRIPT_CALLS =
+  /\b(?:npm|pnpm|yarn|bun)\s+(?:-\S+\s+)*(?:run(?:-script)?\s+(?:-\S+\s+)*([\w:.-]+)|(test|start)\b)/g;
+
 /** "npm test" says little, and an agent may have changed what it stands for. */
 function findScripts(command: string, folder: string): { name: string; command: string }[] {
   let scripts: Record<string, unknown>;
@@ -127,7 +130,7 @@ function findScripts(command: string, folder: string): { name: string; command: 
   } catch {
     return []; // there is no package.json that npm could use either
   }
-  const names = [...command.matchAll(/\bnpm\s+(?:run(?:-script)?\s+([\w:.-]+)|(test|start)\b)/g)]
+  const names = [...command.matchAll(SCRIPT_CALLS)]
     .map((match) => match[1] ?? match[2]!)
     .flatMap((name) => [`pre${name}`, name, `post${name}`]); // npm runs all three
   return [...new Set(names)].flatMap((name) => {
@@ -166,8 +169,9 @@ export function formatApproval(request: ApprovalRequest): string {
  */
 export function revealHidden(text: string): string {
   return text.replace(
-    /[\0-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g,
-    (character) =>
-      `<U+${character.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}>`,
+    // \p{Cf} and \p{DI} are characters without a shape of their own. Three of
+    // them are allowed, because emoji and some languages need them.
+    /(?![\u200c\u200d\ufe0f])[\0-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\p{Cf}\p{DI}]/gu,
+    (character) => `<U+${character.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`,
   );
 }

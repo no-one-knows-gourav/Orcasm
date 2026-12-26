@@ -10,10 +10,11 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
-import { runSandboxed } from '../dist/security/sandbox.js';
+import { resolveAccess, runSandboxed } from '../dist/security/sandbox.js';
 import { findMissingReads, runAction } from '../dist/tools/actions.js';
 
 const nothing = { fsRead: [], fsWrite: [], allowExec: false, allowNetwork: false };
@@ -189,4 +190,120 @@ test('stopping also ends the programs that a program started', async () => {
   const aborted = await runSandboxed('/bin/sh', command, { folder, capabilities, signal });
   assert.equal(aborted.exitCode, null);
   assert.ok(performance.now() - started < 5000);
+});
+
+test('an allowed folder cannot be replaced by a link to somewhere else', async () => {
+  mkdirSync(join(folder, 'private'));
+  writeFileSync(join(folder, 'private/key.txt'), 'key\n');
+  const attempts = [
+    // The folder itself, whether or not it exists.
+    [{ fsRead: ['./out'], fsWrite: ['./out'] }, 'ln -s "$PWD/private" out', 'out/key.txt'],
+    [{ fsRead: ['./src', './w'], fsWrite: ['./src', './w'] }, 'mv src w; ln -s "$PWD/private" src', 'src/key.txt'],
+    // By renaming a link, or the folder around it.
+    [
+      { fsRead: ['./src', './gone'], fsWrite: ['./src', './gone'] },
+      'mkdir src; ln -s "$PWD/private" src/l; mv src/l gone',
+      'gone/key.txt',
+    ],
+    [
+      { fsRead: ['./w/a/b'], fsWrite: ['./w'] },
+      'mkdir -p w/a/b w/t; ln -s "$PWD/private" w/t/b; mv w/a w/old; mv w/t w/a',
+      'w/a/b/key.txt',
+    ],
+  ];
+  for (const [capabilities, command, target] of attempts) {
+    await run(command, capabilities);
+    const result = await run(`cat ${target}`, capabilities);
+    assert.doesNotMatch(result.text, /^key/, command);
+  }
+});
+
+test('permissions keep pointing to the place that they were given for', async () => {
+  mkdirSync(join(folder, 'private'));
+  writeFileSync(join(folder, 'private/key.txt'), 'key\n');
+  const capabilities = { ...nothing, fsRead: ['./src'] };
+  const access = await resolveAccess(folder, capabilities);
+  rmSync(join(folder, 'src'), { recursive: true });
+  symlinkSync('private', join(folder, 'src'));
+  const context = { folder, signal, capabilities, access, seenFiles: new Set() };
+  assert.equal((await runAction({ type: 'read', target: 'src/key.txt' }, context)).ok, false);
+});
+
+test('an agent cannot replace a folder that another agent has permission for', async () => {
+  const capabilities = { ...nothing, fsRead: ['.'], fsWrite: ['.'], allowExec: true };
+  const other = { ...nothing, fsRead: ['./src'] };
+  const access = await resolveAccess(folder, capabilities, [other]);
+  const context = { folder, signal, capabilities, access, seenFiles: new Set() };
+  const command = 'mv src old; ln -s /etc src; test -L src && echo replaced';
+  const { text } = await runAction({ type: 'run', target: command }, context);
+  assert.doesNotMatch(text, /^replaced/m);
+});
+
+test('protected files cannot be changed or moved away', async () => {
+  const capabilities = { ...nothing, fsRead: ['.'], fsWrite: ['.'], allowExec: true };
+  const access = await resolveAccess(folder, capabilities, [], [join(folder, 'src/a.txt')]);
+  const context = { folder, signal, capabilities, access, seenFiles: new Set() };
+  for (const command of ['echo x > src/a.txt', 'mv src/a.txt b.txt', 'mv src moved']) {
+    assert.equal((await runAction({ type: 'run', target: command }, context)).ok, false, command);
+  }
+  assert.equal(readFileSync(join(folder, 'src/a.txt'), 'utf8'), 'hello\n');
+  assert.equal((await runAction({ type: 'run', target: 'echo x > src/b.txt' }, context)).ok, true);
+});
+
+test("Orcasm's own programs cannot be changed", async () => {
+  const web = new URL('../web/', import.meta.url).pathname;
+  const target = join(web, 'orcasm-test.txt');
+  try {
+    assert.equal((await write(target, [web])).ok, false);
+    assert.equal(existsSync(target), false);
+  } finally {
+    rmSync(target, { force: true });
+  }
+});
+
+test('nothing keeps running in the background after an action', async () => {
+  const command = '(sleep 1; echo late > src/late.txt) > /dev/null 2>&1 &';
+  assert.equal((await run(command, { fsWrite: ['./src'] })).ok, true);
+  await sleep(1500);
+  assert.equal(existsSync(join(folder, 'src/late.txt')), false);
+});
+
+test('network permission does not include the sockets of local programs', async () => {
+  const path = join(folder, 's.sock');
+  const server = createServer((_request, response) => response.end('control')).listen(path);
+  await once(server, 'listening');
+  const command = `curl -s --max-time 5 --unix-socket s.sock http://localhost/`;
+  const result = await run(command, { allowNetwork: true, fsRead: ['.'], fsWrite: ['.'] });
+  server.close();
+  assert.doesNotMatch(result.text, /control/);
+});
+
+test('files that are not text stay as they are', async () => {
+  const file = join(folder, 'src/latin.txt');
+  const bytes = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a, 0x61, 0x0a]); // "caf\xe9" in Latin-1
+  writeFileSync(file, bytes);
+  const access = { fsRead: ['./src'], fsWrite: ['./src'] };
+  const edit = { type: 'edit', target: 'src/latin.txt', oldText: 'a\n', newText: 'b\n' };
+  for (const action of [edit, { type: 'read', target: 'src/latin.txt' }]) {
+    const result = await act(action, access);
+    assert.equal(result.ok, false);
+    assert.match(result.text, /not a text file/);
+  }
+  assert.deepEqual(readFileSync(file), bytes);
+});
+
+test('two changes of one file at the same time are both kept', async () => {
+  writeFileSync(join(folder, 'src/a.txt'), 'one\ntwo\n');
+  await Promise.all(
+    [['one\n', 'ONE\n'], ['two\n', 'TWO\n']].map(([oldText, newText]) =>
+      act({ type: 'edit', target: 'src/a.txt', oldText, newText }, { fsWrite: ['./src'] }),
+    ),
+  );
+  assert.equal(readFileSync(join(folder, 'src/a.txt'), 'utf8'), 'ONE\nTWO\n');
+});
+
+test('a changed file has one name, however it was written', async () => {
+  for (const target of ['./src/../src/a.txt', join(folder, 'src/a.txt')]) {
+    assert.equal((await write(target, ['./src'])).change.path, 'src/a.txt');
+  }
 });

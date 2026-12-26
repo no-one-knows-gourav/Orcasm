@@ -1,16 +1,12 @@
-import { totalmem } from 'node:os';
-import type { Engine } from '../engines/engine.js';
-import { Scheduler } from '../scheduler/scheduler.js';
+import type { ModelChoice } from '../runtime/model-pool.js';
 import { watchMemoryPressure, type MemoryPressure } from '../system/memory-monitor.js';
 import { onShutdown } from './shutdown.js';
 
-// Leave most of the memory to the model itself and to other apps.
-const CONTEXT_SHARE_OF_MEMORY = 1 / 4;
-
-export function createScheduler(engine: Engine): Scheduler {
-  return new Scheduler(engine, {
-    maxContextMB: (totalmem() / 1e6) * CONTEXT_SHARE_OF_MEMORY,
-  });
+/** Says what is being loaded, and that patience may be needed. */
+export function describeLoading({ target, model }: ModelChoice): string {
+  if (target !== 'ane-coreml') return `Loading ${model} ...`;
+  return `Loading ${model} for the Neural Engine ...
+  The first time, macOS has to prepare the model for this Mac. That takes a few minutes.`;
 }
 
 /** Reports the memory pressure whenever it changes, until the program ends. */

@@ -1,7 +1,8 @@
 import { parseArgs } from 'node:util';
-import { MlxEngine } from '../engines/mlx-engine.js';
+import { findModel } from '../engines/find-model.js';
 import { startOpenAIServer } from '../http/openai-server.js';
-import { createScheduler, parsePort, watchMemory } from './scheduling.js';
+import { ModelPool } from '../runtime/model-pool.js';
+import { describeLoading, parsePort, watchMemory } from './helpers.js';
 import { onShutdown } from './shutdown.js';
 
 const DEFAULT_MODEL = 'mlx-community/Qwen2.5-Coder-1.5B-Instruct-4bit';
@@ -18,17 +19,20 @@ export async function serve(args: string[]): Promise<void> {
   });
   const port = parsePort(values.port);
 
-  const engine = new MlxEngine({ model: values.model });
-  onShutdown(() => engine.close());
-
-  console.log(`Loading ${values.model} ...`);
-  await engine.start();
-
-  const scheduler = createScheduler(engine);
-  watchMemory((level) => scheduler.setMemoryPressure(level));
+  // A model is made for one part of the chip, so we need not ask which.
+  const choice = {
+    target: findModel(values.model)?.target ?? 'metal-gpu',
+    model: values.model,
+  } as const;
+  const models = new ModelPool({ onLoading: (each) => console.log(describeLoading(each)) });
+  onShutdown(() => models.close());
+  await models.load([choice]);
+  watchMemory((level) => models.setMemoryPressure(level));
 
   const server = await startOpenAIServer({
-    engine: scheduler,
+    engine: {
+      generate: (request, signal) => models.generate({ ...request, ...choice }, signal),
+    },
     modelId: values.model,
     port,
     onError: (error) => console.error('Request failed:', error),

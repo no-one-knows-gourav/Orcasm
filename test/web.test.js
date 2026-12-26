@@ -4,6 +4,9 @@ import { test } from 'node:test';
 import { diffLines } from '../web/diff.js';
 import { niceMaximum } from '../web/charts.js';
 import { arrange, layout } from '../web/layout.js';
+import { parseInline, parseMarkdown } from '../web/markdown.js';
+import { permissionsOf } from '../web/permissions.js';
+import { entriesFor } from '../web/thread.js';
 import {
   inferenceTime,
   stateAfter,
@@ -152,4 +155,63 @@ test('measurements for the charts', () => {
     { at: 1000, value: 10 },
   ]);
   assert.deepEqual([0, 0.3, 7, 41, 100, 230].map(niceMaximum), [1, 0.4, 10, 50, 100, 400]);
+});
+
+test('the Markdown of models, also while it is still being written', () => {
+  const text = '# Plan\n\nFirst **do** `this`.\nThen:\n\n1. one\n\n2. two\n- three\n```js\nlet a;\n\n# b';
+  assert.deepEqual(parseMarkdown(text), [
+    { type: 'heading', text: 'Plan' },
+    { type: 'paragraph', text: 'First **do** `this`.\nThen:' },
+    { type: 'list', ordered: true, start: 1, items: ['one', 'two'] },
+    { type: 'list', ordered: false, start: 1, items: ['three'] },
+    { type: 'code', text: 'let a;\n\n# b' },
+  ]);
+  assert.deepEqual(parseMarkdown('a\n\nb').map((block) => block.text), ['a', 'b']);
+  assert.deepEqual(parseInline('a **b** `c**` <b>'), [
+    { type: 'text', text: 'a ' },
+    { type: 'bold', text: 'b' },
+    { type: 'text', text: ' ' },
+    { type: 'code', text: 'c**' },
+    { type: 'text', text: ' <b>' },
+  ]);
+});
+
+test('a permission that has no effect is shown as blocked, and one without a sandbox stands out', () => {
+  const capabilities = { fsRead: ['src'], fsWrite: [], allowExec: false, allowNetwork: true };
+  const levels = (node) => permissionsOf(node).map(({ level }) => level);
+  assert.deepEqual(levels({ kind: 'agent', capabilities }), ['allowed', 'blocked', 'blocked', 'blocked']);
+  assert.deepEqual(levels({ kind: 'human-gate', command: null }), Array(4).fill('blocked'));
+  assert.deepEqual(levels({ kind: 'human-gate', command: 'x' }).slice(2), ['unlimited', 'unlimited']);
+});
+
+test('the conversation of the team shows every text once, in order', () => {
+  const token = (node, text, at) => ({ type: 'token', node, text, at });
+  const queued = (node, at) => ({ type: 'state', node, state: 'QUEUED', at });
+  const events = [
+    { type: 'start', prompt: 'task', at: 0 },
+    queued('a', 1),
+    token('a', 'hey', 2),
+    { type: 'message', from: 'a', to: 'b', channel: 'IPC_CONTROL', text: 'hey', at: 3 },
+    queued('b', 4),
+    token('b', 'ho', 5),
+  ];
+  const state = stateAfter(graph(['a', 'b'], [['a', 'b']]), events, events.length);
+  assert.deepEqual(entriesFor(state, null).map(({ text }) => text), ['task', 'hey', 'ho']);
+  assert.deepEqual(entriesFor(state, 'b').map(({ text }) => text), ['hey', 'ho']);
+});
+
+test('the components can be imported where there is no browser', async () => {
+  const { TeamStore } = await import('orcasm/ui');
+  const store = new TeamStore(graph(['a'], []));
+  store.add({ type: 'start', prompt: 'one', at: 0 });
+  let calls = 0;
+  const stop = store.subscribe(() => calls++);
+  assert.equal(calls, 1, 'shows the current state at once');
+  store.add({ type: 'end', reason: 'complete', error: null, at: 5 });
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(calls, 2);
+  assert.equal(store.state.status, 'ended');
+  stop();
+  store.add({ type: 'start', prompt: 'two', at: 0 });
+  assert.equal(store.state.thread.length, 1, 'a new run starts empty');
 });

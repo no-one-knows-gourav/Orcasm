@@ -31,6 +31,16 @@ export interface TaskOptions {
   onState?: (state: TaskState) => void;
 }
 
+/** Something that runs tasks: a Scheduler, or several behind one door. */
+export interface TaskRunner {
+  generate(
+    request: GenerationRequest,
+    signal: AbortSignal,
+    options?: TaskOptions,
+  ): AsyncIterable<GenerationEvent>;
+  setMemoryPressure(level: MemoryPressure): void;
+}
+
 export interface SchedulerOptions {
   /** How many tasks may hold model memory at once. */
   maxInMemory?: number;
@@ -83,9 +93,13 @@ const MAX_BUFFERED_EVENTS = 32;
  * When the Mac runs low on memory (see setMemoryPressure), only one task runs
  * and stays in memory. At "warn", background tasks wait until they are
  * promoted. At "critical", they wait until the pressure is over.
+ *
+ * The engine may have several models. They take turns: only tasks that use the
+ * same model can compute together.
+ *
  * A scheduler is itself an Engine, so it fits wherever an engine does.
  */
-export class Scheduler implements Engine {
+export class Scheduler implements Engine, TaskRunner {
   readonly #engine: Engine;
   readonly #maxInMemory: number;
   readonly #maxBatch: number;
@@ -140,8 +154,8 @@ export class Scheduler implements Engine {
       notify: () => {},
     };
     task.signal.addEventListener('abort', () => this.#wake());
+    task.onState('QUEUED'); // if this throws, the task was never added
     this.#tasks.add(task);
-    task.onState('QUEUED');
     this.#wake();
 
     try {
@@ -223,7 +237,8 @@ export class Scheduler implements Engine {
     const group = [first];
     for (const task of others) {
       if (task.level !== first.level || group.length >= this.#maxBatch) break;
-      if (this.#fits([...group, task])) group.push(task);
+      const sameModel = task.request.model === first.request.model;
+      if (sameModel && this.#fits([...group, task])) group.push(task);
     }
     return group;
   }

@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { AgentNode, defineGraph, HumanGateNode, MemoryBudget } from 'orcasm';
 import { startDevServer } from '../dist/dev/dev-server.js';
-import { describeGraph } from '../dist/dev/events.js';
+import { describeGraph } from '../dist/runtime/events.js';
 import { Session } from '../dist/dev/session.js';
 import { createRecorder, readTrace } from '../dist/dev/trace.js';
 import { FakeEngine } from '../dist/engines/fake-engine.js';
@@ -199,9 +199,36 @@ test('everything that the page loads is served', async (t) => {
   const server = await startDevServer({ graph: describeGraph(graph), folder: null, source, port: 0, onError() {} });
   t.after(() => server.close());
   const web = fileURLToPath(new URL('../web/', import.meta.url));
-  for (const file of readdirSync(web).filter((name) => /\.(js|css|woff2)$/.test(name))) {
+  // The page, and whatever a loaded file mentions in turn.
+  const files = new Set(['style.css', 'app.js', 'nunito.woff2']);
+  for (const file of files) {
+    if (file.endsWith('.js')) {
+      const code = readFileSync(join(web, file), 'utf8');
+      for (const [, name] of code.matchAll(/from '\.\/([\w-]+\.js)'/g)) files.add(name);
+    }
     const response = await fetch(new URL(file, server.url));
     assert.equal(response.status, 200, file);
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), readFileSync(join(web, file)), file);
   }
+});
+
+test('a port that is in use is explained', async (t) => {
+  const { url } = await startDevServer({
+    graph: describeGraph(graph), folder: null, source: { recorded: [] }, port: 0, onError() {},
+  }).then((server) => (t.after(() => server.close()), server));
+  const folder = mkdtempSync(join(tmpdir(), 'orcasm-port-'));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const trace = join(folder, 'run.ndjson');
+  const record = createRecorder({ graph: describeGraph(graph), folder, includeText: false, onError() {} });
+  record({ type: 'start', prompt: 'x', at: 0 });
+  writeFileSync(trace, readFileSync(join(folder, readdirSync(folder)[0])));
+  const cli = fileURLToPath(new URL('../dist/cli/index.js', import.meta.url));
+  const { port } = new URL(url);
+  await new Promise((resolve) => {
+    execFile(process.execPath, [cli, 'replay', trace, '-p', port], (error, _stdout, stderr) => {
+      assert.equal(error.code, 1);
+      assert.equal(stderr, `Port ${port} is in use. Choose another one with --port\n`);
+      resolve();
+    });
+  });
 });

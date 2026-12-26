@@ -1,11 +1,14 @@
 import {
   createRequest,
+  InvalidRequestError,
   type ChatMessage,
   type GenerationEvent,
 } from '../engines/engine.js';
 import type { Edge, Graph } from '../graph/graph.js';
 import type { AgentNode, GraphNode, HumanGateNode } from '../graph/nodes.js';
-import type { Scheduler, TaskState } from '../scheduler/scheduler.js';
+import type { TaskRunner, TaskState } from '../scheduler/scheduler.js';
+import { resolve } from 'node:path';
+import { resolveAccess, type Access } from '../security/sandbox.js';
 import { runProcess } from '../system/run-process.js';
 import {
   describeActions,
@@ -41,7 +44,8 @@ export type RunEvent =
   | { type: 'message'; from: string; to: string; channel: Edge['channel']; text: string };
 
 export interface RunOptions {
-  scheduler: Scheduler;
+  /** Has to know every model in the graph, see ModelPool. */
+  scheduler: TaskRunner;
   /** The task, given to the graph's first node. */
   prompt: string;
   /**
@@ -56,6 +60,8 @@ export interface RunOptions {
   maxTurns?: number;
   /** The project folder. Default: the current folder. */
   folder?: string;
+  /** Files that no agent may change, such as the one that defines the graph. */
+  protect?: string[];
   /** How often an agent may use files or commands in one turn. Default: 8. */
   maxStepsPerTurn?: number;
   /** The most tokens an agent may write at a time. */
@@ -85,9 +91,9 @@ export interface RunResult {
  * and sends its output along all of its outgoing edges. Throws if a node fails.
  */
 export async function runGraph(graph: Graph, options: RunOptions): Promise<RunResult> {
-  checkSupported(graph);
   const { scheduler, onGate, onEvent = () => {}, maxTurns = 10 } = options;
-  const { folder = process.cwd(), maxStepsPerTurn = 8 } = options;
+  const { folder = process.cwd(), maxStepsPerTurn = 8, protect = [] } = options;
+  const accessOf = await resolveAccessOf(graph, folder, protect);
 
   // Aborted by the caller, or by us when a node fails.
   const stop = new AbortController();
@@ -99,6 +105,10 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
   // What agents did since a person last approved.
   const unapproved = new Map<string, FileChange>(); // by path
   const unapprovedCommands = new Set<CommandRun>();
+  // While the command of a gate runs, agents may not touch anything. It has to
+  // run on exactly what the person has seen.
+  let gateCommand: PromiseWithResolvers<void> | null = null;
+  const actionsInProgress = new Set<Promise<unknown>>();
   const turns: Turn[] = [];
   let turnsStarted = 0;
   let reason: RunResult['reason'] = 'complete';
@@ -152,13 +162,22 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
     // The model remembers nothing between turns, so we send everything again.
     const conversation = conversations.get(node) ?? startConversation(node);
     conversations.set(node, conversation);
-    conversation.push({ role: 'user', content: text });
+    const turnStart = conversation.push({ role: 'user', content: text }) - 1;
+    const memory = { conversation, turnStart };
     const seen = seenFiles.get(node) ?? new Set();
     seenFiles.set(node, seen);
 
     const { capabilities, resources } = node;
     const canAct = describeActions(capabilities) !== null;
-    const context = { folder, capabilities, signal, seenFiles: seen };
+    const context = {
+      folder,
+      capabilities,
+      access: accessOf.get(node),
+      signal,
+      seenFiles: seen,
+      // A token is about 4 bytes, so this is at most half of the context.
+      maxOutputBytes: Math.min(64 * 1024, resources.maxContextTokens * 2),
+    };
 
     if (capabilities.fsRead.length > 0) {
       // A token is about 4 bytes, so this is at most a quarter of the context.
@@ -171,7 +190,7 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
     // The agent answers, we do what it asked for, it sees the results and
     // answers again, until it asks for nothing more.
     for (let step = 1; ; step++) {
-      const answer = await generateAnswer(node, conversation);
+      const answer = await answerWithinLimit(node, memory, seen);
       const actions = canAct ? parseActions(answer) : [];
       if (actions.length === 0 || step > maxStepsPerTurn || signal.aborted) {
         conversation.push({ role: 'assistant', content: answer });
@@ -206,8 +225,13 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
       if (action.type === 'run' && context.capabilities.allowExec) {
         unapprovedCommands.add({ node: node.name, command: action.target });
       }
-      const result = await runAction(action, context);
-      if (result.change) rememberChange(result.change);
+      while (gateCommand) await gateCommand.promise;
+      const running = runAction(action, context).then((result) => {
+        if (result.change) rememberChange(result.change, context.seenFiles);
+        return result;
+      });
+      actionsInProgress.add(running);
+      const result = await running.finally(() => actionsInProgress.delete(running));
       outcomes.push({ action, result });
       report({
         type: 'action',
@@ -222,9 +246,42 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
   }
 
   // If a file is written twice, the person should see the whole difference.
-  function rememberChange(change: FileChange): void {
+  function rememberChange(change: FileChange, seenByAuthor: Set<string>): void {
+    // The others know only the old content, and have to read the file again.
+    for (const seen of seenFiles.values()) {
+      if (seen !== seenByAuthor) seen.delete(resolve(folder, change.path));
+    }
     const earlier = unapproved.get(change.path);
     unapproved.set(change.path, earlier ? { ...change, before: earlier.before } : change);
+  }
+
+  /** Forgets the oldest messages if a conversation became too long. */
+  async function answerWithinLimit(
+    node: AgentNode,
+    memory: { conversation: ChatMessage[]; turnStart: number },
+    seen: Set<string>,
+  ): Promise<string> {
+    const { conversation } = memory;
+    while (true) {
+      try {
+        return await generateAnswer(node, conversation);
+      } catch (error) {
+        if (!(error instanceof InvalidRequestError)) throw error;
+        // First earlier turns, then what happened in this one. The instructions
+        // and the current task always stay. A question and its answer belong
+        // together, so two messages go at a time.
+        const first = conversation[0]?.role === 'system' ? 1 : 0;
+        if (memory.turnStart - first >= 2) {
+          conversation.splice(first, 2);
+          memory.turnStart -= 2;
+        } else if (conversation.length - memory.turnStart > 3) {
+          conversation.splice(memory.turnStart + 1, 2);
+        } else {
+          throw error;
+        }
+        seen.clear(); // it may just have forgotten what is in these files
+      }
+    }
   }
 
   async function generateAnswer(
@@ -238,6 +295,8 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
         temperature: TEMPERATURE,
       }),
       maxContextTokens: node.resources.maxContextTokens,
+      target: node.engine,
+      model: node.model,
     };
     const events: AsyncIterable<GenerationEvent> = scheduler.generate(request, signal, {
       priority: node.priority,
@@ -283,14 +342,23 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
         const answer = await Promise.race([onGate(request), stopped.promise]);
         if (answer === null || signal.aborted) return null;
 
-        // A yes counts only for what the person has seen.
-        const sawEverything =
-          [...unapproved.values()].every((change) => changes.includes(change)) &&
-          [...unapprovedCommands].every((run) => commandsRun.includes(run));
-        if (!sawEverything) continue;
-        unapproved.clear();
-        unapprovedCommands.clear();
-        return gate.command === null ? answer : await runGateCommand(gate, gate.command);
+        while (gateCommand) await gateCommand.promise; // of another gate
+        const pause = (gateCommand = Promise.withResolvers<void>());
+        try {
+          await Promise.allSettled(actionsInProgress);
+          if (signal.aborted) return null;
+          // A yes counts only for what the person has seen.
+          const sawEverything =
+            [...unapproved.values()].every((change) => changes.includes(change)) &&
+            [...unapprovedCommands].every((run) => commandsRun.includes(run));
+          if (!sawEverything) continue;
+          unapproved.clear();
+          unapprovedCommands.clear();
+          return gate.command === null ? answer : await runGateCommand(gate, gate.command);
+        } finally {
+          gateCommand = null;
+          pause.resolve();
+        }
       }
     } finally {
       signal.removeEventListener('abort', onStop);
@@ -367,12 +435,20 @@ function startConversation(node: AgentNode): ChatMessage[] {
   return content ? [{ role: 'system', content }] : [];
 }
 
-// Better to refuse than to quietly use the wrong model.
-export function checkSupported(graph: Graph): void {
+/** Finds out where all permissions lead, before any agent can change that. */
+async function resolveAccessOf(
+  graph: Graph,
+  folder: string,
+  protect: string[],
+): Promise<Map<GraphNode, Access>> {
   const agents = graph.nodes.filter((node) => node.kind === 'agent');
-  const other = agents.find((agent) => agent.engine !== 'metal-gpu');
-  if (other) throw new Error(`${other.name}: engine "${other.engine}" is not supported yet`);
-  if (new Set(agents.map((agent) => agent.model)).size > 1) {
-    throw new Error('All agents in a graph must use the same model for now');
-  }
+  const everyone = agents.map(({ capabilities }) => capabilities);
+  return new Map(
+    await Promise.all(
+      agents.map(async (agent): Promise<[GraphNode, Access]> => [
+        agent,
+        await resolveAccess(folder, agent.capabilities, everyone, protect),
+      ]),
+    ),
+  );
 }

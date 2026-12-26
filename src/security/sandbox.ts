@@ -1,12 +1,29 @@
 import { realpath } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import type { Capabilities } from '../graph/nodes.js';
+import { OWN_FOLDERS } from '../system/paths.js';
 import { runProcess, type ProcessResult } from '../system/run-process.js';
+
+/** Permissions as real paths, without symbolic links. */
+export interface Access {
+  read: string[];
+  write: string[];
+  /** Paths that other permissions depend on. See `guardPaths`. */
+  guarded: string[];
+  /** Never writable, even inside `write`. */
+  protected: string[];
+}
 
 export interface SandboxOptions {
   /** The project folder. Paths in `capabilities` are relative to it. */
   folder: string;
   capabilities: Required<Capabilities>;
+  /**
+   * Where the paths in `capabilities` lead. Find this out once, before any
+   * agent starts: later, an agent may have replaced a folder by a link to
+   * somewhere else. Default: look now.
+   */
+  access?: Access;
   input?: string;
   timeoutMs?: number;
   maxOutputBytes?: number;
@@ -49,7 +66,11 @@ const NETWORK = `
 (allow file-read* (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf"))
 (allow mach-lookup
   (global-name "com.apple.SystemConfiguration.configd")
-  (global-name "com.apple.trustd.agent"))`;
+  (global-name "com.apple.trustd.agent"))
+; Not the sockets of programs on this Mac. Docker's, for example, gives full
+; control over the computer. This one looks up internet addresses.
+(deny network-outbound (remote unix-socket))
+(allow network-outbound (literal "/private/var/run/mDNSResponder"))`;
 
 // Git runs programs from its folder ("hooks") outside of our sandbox, the next
 // time a person uses git. Changing them would be a way to escape.
@@ -65,7 +86,8 @@ export async function runSandboxed(
   options: SandboxOptions,
 ): Promise<ProcessResult> {
   const { folder, capabilities, input, signal } = options;
-  const { profile, parameters } = await createProfile(program, folder, capabilities);
+  const access = options.access ?? (await resolveAccess(folder, capabilities));
+  const { profile, parameters } = createProfile(program, capabilities, access);
   const definitions = Object.entries(parameters).flatMap(([name, value]) => [
     '-D',
     `${name}=${value}`,
@@ -82,33 +104,95 @@ export async function runSandboxed(
       signal,
       timeoutMs: options.timeoutMs ?? 60_000,
       maxOutputBytes: options.maxOutputBytes ?? 64 * 1024,
+      // Or it could change files after a person has reviewed them.
+      stopLeftovers: true,
     },
   );
+}
+
+/**
+ * Finds the real paths behind the permissions of an agent. `others` are the
+ * permissions of the rest of the team, and `protect` are more paths that
+ * nobody may change.
+ */
+export async function resolveAccess(
+  folder: string,
+  capabilities: Required<Capabilities>,
+  others: Required<Capabilities>[] = [],
+  protect: string[] = [],
+): Promise<Access> {
+  const find = (paths: readonly string[]) =>
+    Promise.all(paths.map((path) => realPath(resolve(folder, path))));
+  const [read, write, guarded, ownPaths] = await Promise.all([
+    find(capabilities.fsRead),
+    find(capabilities.fsWrite),
+    find(others.flatMap(({ fsRead, fsWrite }) => [...fsRead, ...fsWrite])),
+    find([...OWN_FOLDERS, ...protect]),
+  ]);
+  return { read, write, guarded: [...read, ...write, ...guarded], protected: ownPaths };
 }
 
 /**
  * Writes the rules in Seatbelt's language. Paths are passed as parameters and
  * never become part of the rules, so a strange path cannot change them.
  */
-export async function createProfile(
+export function createProfile(
   program: string,
-  folder: string,
-  capabilities: Required<Capabilities>,
-): Promise<{ profile: string; parameters: Record<string, string> }> {
+  { allowExec, allowNetwork }: Required<Capabilities>,
+  access: Access,
+): { profile: string; parameters: Record<string, string> } {
   const parameters: Record<string, string> = { PROGRAM: program };
-  const rules = [BASE_RULES, capabilities.allowExec ? ANY_PROGRAM : ONLY_THIS_PROGRAM];
-  if (capabilities.allowNetwork) rules.push(NETWORK);
+  const parameter = (path: string) => {
+    const name = `PATH${Object.keys(parameters).length}`;
+    parameters[name] = path;
+    return `(param "${name}")`;
+  };
 
-  for (const [index, path] of capabilities.fsRead.entries()) {
-    parameters[`READ${index}`] = await realPath(resolve(folder, path));
-    rules.push(`(allow file-read* (subpath (param "READ${index}")))`);
+  const rules = [BASE_RULES, allowExec ? ANY_PROGRAM : ONLY_THIS_PROGRAM];
+  if (allowNetwork) rules.push(NETWORK);
+  for (const path of access.read) rules.push(`(allow file-read* (subpath ${parameter(path)}))`);
+  for (const path of access.write) rules.push(`(allow file-write* (subpath ${parameter(path)}))`);
+
+  // The last matching rule wins, so what is never allowed comes last.
+  rules.push(PROTECT_GIT, ...guardPaths(access, parameter));
+  for (const path of access.protected) {
+    if (access.write.some((root) => isInside(path, root) || isInside(root, path))) {
+      rules.push(`(deny file-write* (subpath ${parameter(path)}))`);
+    }
   }
-  for (const [index, path] of capabilities.fsWrite.entries()) {
-    parameters[`WRITE${index}`] = await realPath(resolve(folder, path));
-    rules.push(`(allow file-write* (subpath (param "WRITE${index}")))`);
-  }
-  rules.push(PROTECT_GIT); // last, because the last matching rule wins
   return { profile: rules.join('\n'), parameters };
+}
+
+/**
+ * If an agent replaced "src" by a link to the home folder, permission for
+ * "src" would mean permission for everything, at the latest after a restart.
+ * So such paths cannot become links, and the folders around them cannot be
+ * moved away. Links in other places are harmless, because macOS follows them
+ * before it checks a path.
+ */
+function guardPaths(access: Access, parameter: (path: string) => string): string[] {
+  const noLink = new Set<string>();
+  const noMove = new Set<string>();
+  const isWritable = (path: string) => access.write.some((root) => isInside(path, root));
+  for (const path of [...access.guarded, ...access.protected]) {
+    if (isWritable(path)) noLink.add(path);
+    for (let parent = dirname(path); isWritable(parent); parent = dirname(parent)) {
+      noMove.add(parent);
+      if (parent === dirname(parent)) break; // the root of the disk
+    }
+  }
+  return [
+    ...[...noLink, ...noMove].map(
+      (path) =>
+        `(deny file-write-create (require-all (vnode-type SYMLINK) (literal ${parameter(path)})))`,
+    ),
+    ...[...noMove].map((path) => `(deny file-write-unlink (literal ${parameter(path)}))`),
+  ];
+}
+
+/** Is `path` the same as `folder`, or somewhere inside it? */
+function isInside(path: string, folder: string): boolean {
+  return path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
 }
 
 // macOS compares real paths, without symbolic links. A path that does not

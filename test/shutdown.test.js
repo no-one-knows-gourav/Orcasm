@@ -63,3 +63,22 @@ test('one failing cleanup does not prevent the others', async () => {
   assert.equal(result.exitCode, 143);
   assert.match(result.stdout, /last one ran/);
 });
+
+test('closing the terminal cleans up, the newest first', async () => {
+  const result = await run(`onShutdown(() => console.log('newest'));`, 'SIGHUP');
+  assert.equal(result.exitCode, 129);
+  assert.match(result.stdout, /newest\ncleaned up/);
+});
+
+test('programs that we started end with us, even without cleaning up', async () => {
+  const processUrl = new URL('../dist/system/run-process.js', import.meta.url).href;
+  const seconds = `30.${process.pid}`; // to find it again
+  await run(
+    `const { runProcess } = await import(${JSON.stringify(processUrl)});
+     runProcess('/bin/sleep', ['${seconds}'], { folder: '/', timeoutMs: 60_000, maxOutputBytes: 10 });
+     setTimeout(() => process.exit(1), 300);`,
+  );
+  const found = spawn('/usr/bin/pgrep', ['-f', `sleep ${seconds}`]);
+  const [exitCode] = await once(found, 'close');
+  assert.equal(exitCode, 1, 'it is still running');
+});

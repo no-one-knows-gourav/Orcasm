@@ -1,15 +1,22 @@
+import { isUtf8 } from 'node:buffer';
 import { spawn } from 'node:child_process';
+
+// Our programs have process groups of their own, so they would outlive us.
+const stopAll = new Set<() => void>();
+process.on('exit', () => stopAll.forEach((stop) => stop()));
 
 export interface ProcessOptions {
   folder: string;
   /** Default: the same environment as ours. */
-  env?: NodeJS.ProcessEnv;
+  env?: Record<string, string | undefined>;
   /** Text for the program's standard input. */
   input?: string;
   timeoutMs: number;
   /** If there is more output, only the end is kept. */
   maxOutputBytes: number;
   signal?: AbortSignal;
+  /** Once the program ends, also stop what it left running in the background. */
+  stopLeftovers?: boolean;
 }
 
 export interface ProcessResult {
@@ -18,6 +25,8 @@ export interface ProcessResult {
   /** Normal output and error output together, in order. */
   output: string;
   outputWasCut: boolean;
+  /** False if some bytes are not text, and `output` is therefore not exact. */
+  isText: boolean;
   timedOut: boolean;
 }
 
@@ -28,6 +37,7 @@ export async function runProcess(
   options: ProcessOptions,
 ): Promise<ProcessResult> {
   const { folder, env, input = '', timeoutMs, maxOutputBytes, signal } = options;
+  const { stopLeftovers = false } = options;
   // "detached" gives it a process group of its own, so that we can also stop
   // the programs that it starts in turn.
   const child = spawn(program, args, { cwd: folder, env, detached: true });
@@ -38,6 +48,9 @@ export async function runProcess(
       // It has ended already.
     }
   };
+
+  stopAll.add(stop);
+  if (stopLeftovers) child.on('exit', stop);
 
   let output = Buffer.alloc(0);
   let outputWasCut = false;
@@ -65,9 +78,16 @@ export async function runProcess(
       child.on('error', reject);
       child.on('close', resolve);
     });
-    return { exitCode, output: output.toString('utf8'), outputWasCut, timedOut };
+    return {
+      exitCode,
+      output: output.toString('utf8'),
+      outputWasCut,
+      isText: isUtf8(output),
+      timedOut,
+    };
   } finally {
     clearTimeout(timer);
+    stopAll.delete(stop);
     signal?.removeEventListener('abort', stop);
   }
 }

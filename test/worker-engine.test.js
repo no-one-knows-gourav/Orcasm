@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createRequest, InvalidRequestError } from '../dist/engines/engine.js';
-import { MlxEngine } from '../dist/engines/mlx-engine.js';
+import { WorkerEngine } from '../dist/engines/worker-engine.js';
 
 const stub = fileURLToPath(new URL('./stub-worker.js', import.meta.url));
 const never = new AbortController().signal;
@@ -10,7 +10,7 @@ const ask = (content) => createRequest({ messages: [{ role: 'user', content }] }
 
 let engine;
 const create = (...args) =>
-  (engine = new MlxEngine({ model: 'stub', command: [process.execPath, stub, ...args] }));
+  (engine = new WorkerEngine({ target: 'metal-gpu', model: 'stub', command: [process.execPath, stub, ...args] }));
 
 afterEach(() => engine.close());
 
@@ -84,7 +84,7 @@ test('a model that cannot load is reported by start()', async () => {
 });
 
 test('a missing program is reported instead of crashing', async () => {
-  engine = new MlxEngine({ model: 'x', command: ['no-such-program'] });
+  engine = new WorkerEngine({ target: 'metal-gpu', model: 'x', command: ['no-such-program'] });
   await assert.rejects(engine.start(), /ENOENT/);
 });
 

@@ -16,6 +16,10 @@ const MIN_NODE = '22.0';
 const MIN_MACOS = '15.0'; // oldest macOS that MLX 0.33 is built for
 const MIN_PYTHON = '3.11'; // oldest Python that MLX 0.33 supports
 const COMFORTABLE_MEMORY_GB = 16;
+const COMFORTABLE_DISK_GB = 5;
+const PIP = `${VENV_FOLDER}/bin/pip`;
+
+export const INSTALL_COREMLTOOLS = `Run: ${PIP} install coremltools`;
 
 /** Compares versions number by number, so that 3.9 is older than 3.10. */
 export function isAtLeast(version: string, minimum: string): boolean {
@@ -39,6 +43,12 @@ export function diagnose(system: SystemInfo): CheckResult[] {
     checkNode(system),
     checkPython(system),
     checkMlx(system),
+    checkGpu(system),
+    checkNeuralEngine(system),
+    checkSandbox(system),
+    checkFolder(system),
+    checkDisk(system),
+    checkModels(system),
   ];
 }
 
@@ -125,8 +135,80 @@ function checkMlx({ python }: SystemInfo): CheckResult {
       name,
       status: 'fail',
       detail: 'not installed for the Python above',
-      fix: `Run: python3 -m venv ${VENV_FOLDER} && ${VENV_FOLDER}/bin/pip install mlx-lm`,
+      fix: `Run: python3 -m venv ${VENV_FOLDER} && ${PIP} install mlx-lm`,
     };
   }
   return { name, status: 'pass', detail: python.mlxLmVersion };
+}
+
+function checkGpu({ python }: SystemInfo): CheckResult {
+  const name = 'GPU';
+  if (!python?.mlxLmVersion) return { name, status: 'fail', detail: 'needs mlx-lm first' };
+  if (python.gpuWorks) return { name, status: 'pass', detail: 'MLX can use it' };
+  return {
+    name,
+    status: 'fail',
+    detail: 'MLX cannot use it',
+    fix: `Run: ${PIP} install --upgrade mlx mlx-lm`,
+  };
+}
+
+function checkNeuralEngine({ python }: SystemInfo): CheckResult {
+  const name = 'Neural Engine';
+  if (python?.coremltoolsVersion) {
+    return { name, status: 'pass', detail: `coremltools ${python.coremltoolsVersion}` };
+  }
+  return {
+    name,
+    status: 'warn',
+    detail: 'not set up. Only agents with the engine "ane-coreml" need it',
+    fix: python?.mlxLmVersion ? INSTALL_COREMLTOOLS : undefined,
+  };
+}
+
+function checkSandbox({ sandboxWorks }: SystemInfo): CheckResult {
+  const name = 'Sandbox';
+  if (sandboxWorks) return { name, status: 'pass', detail: 'macOS enforces it' };
+  return {
+    name,
+    status: 'fail',
+    detail: 'does not work, so the limits of agents could not be enforced',
+    fix: 'Run this outside of any other sandbox, for example in the Terminal app',
+  };
+}
+
+function checkFolder({ folderReadable }: SystemInfo): CheckResult {
+  const name = 'This folder';
+  if (folderReadable) return { name, status: 'pass', detail: 'can be read' };
+  return {
+    name,
+    status: 'fail',
+    detail: 'macOS does not let this terminal read it',
+    fix: 'Allow it in System Settings > Privacy & Security > Files & Folders',
+  };
+}
+
+function checkDisk({ freeDiskGB }: SystemInfo): CheckResult {
+  const name = 'Disk';
+  if (freeDiskGB === null) return { name, status: 'warn', detail: 'could not be checked' };
+  const detail = `${freeDiskGB} GB free`;
+  if (freeDiskGB >= COMFORTABLE_DISK_GB) return { name, status: 'pass', detail };
+  return { name, status: 'warn', detail, fix: 'Models and paused agents need space' };
+}
+
+function checkModels({ models }: SystemInfo): CheckResult {
+  const name = 'Models';
+  if (models.length === 0) {
+    return {
+      name,
+      status: 'warn',
+      detail: 'none are downloaded',
+      fix: `Run: ${VENV_FOLDER}/bin/hf download mlx-community/Qwen2.5-Coder-1.5B-Instruct-4bit`,
+    };
+  }
+  const lines = models.map(({ name: model, target, sizeMB }) => {
+    const part = target === 'ane-coreml' ? 'Neural Engine' : 'GPU';
+    return `${model} (${part}, ${(sizeMB / 1000).toFixed(1)} GB)`;
+  });
+  return { name, status: 'pass', detail: lines.join('\n') };
 }

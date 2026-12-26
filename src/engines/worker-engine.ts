@@ -2,17 +2,26 @@ import { fileURLToPath } from 'node:url';
 import { CONTEXTS_FOLDER, findPython } from '../system/paths.js';
 import type {
   Engine,
+  EngineTarget,
   Generation,
   GenerationEvent,
   GenerationRequest,
 } from './engine.js';
 import { WorkerProcess } from './worker-process.js';
 
-const WORKER_SCRIPT = fileURLToPath(
-  new URL('../../python/worker.py', import.meta.url),
-);
+/** The parts of the chip that we can use, and the program for each. */
+const WORKERS = {
+  'metal-gpu': 'mlx_worker.py',
+  'ane-coreml': 'coreml_worker.py',
+} satisfies Partial<Record<EngineTarget, string>>;
 
-export interface MlxEngineOptions {
+export type WorkerTarget = keyof typeof WORKERS;
+
+export const isWorkerTarget = (target: EngineTarget): target is WorkerTarget =>
+  Object.hasOwn(WORKERS, target);
+
+export interface WorkerEngineOptions {
+  target: WorkerTarget;
   /** A Hugging Face model name or a local folder. Must be downloaded already. */
   model: string;
   /** Where evicted contexts are saved. */
@@ -28,14 +37,18 @@ export interface MlxEngineOptions {
  * process. Generations that are asked for an event at the same time produce
  * their tokens together. Put a Scheduler in front to decide who runs.
  */
-export class MlxEngine implements Engine {
+export class WorkerEngine implements Engine {
   readonly #command: [string, ...string[]];
   #worker: WorkerProcess | null = null;
   #closed = false;
 
-  constructor(options: MlxEngineOptions) {
-    const { model, command, contextsFolder = CONTEXTS_FOLDER } = options;
-    this.#command = command ?? [findPython(), WORKER_SCRIPT, model, contextsFolder];
+  constructor(options: WorkerEngineOptions) {
+    const { target, model, command, contextsFolder = CONTEXTS_FOLDER } = options;
+    const script = fileURLToPath(
+      new URL(`../../python/${WORKERS[target]}`, import.meta.url),
+    );
+    // -B: Python shall not write its own files next to our programs.
+    this.#command = command ?? [findPython(), '-B', script, model, contextsFolder];
   }
 
   /** Loads the model now, so that problems show up before the first request. */

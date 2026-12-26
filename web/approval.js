@@ -45,7 +45,9 @@ export function createApproval({ request }, continues, decide) {
   }
   fold('If you approve', createList(request.ifApproved), true);
   fold('If you reject', createList(request.ifRejected), false);
-  fold(`${from} says (may be wrong)`, create('pre', 'claim', revealHidden(text) || '(nothing)'), false);
+  // Without changes or a command, this text is all there is to judge.
+  const onlyText = changes.length === 0 && command === null;
+  fold(`${from} says (may be wrong)`, create('pre', 'claim', revealHidden(text) || '(nothing)'), onlyText);
 
   const buttons = create('div', 'buttons');
   const approveLabel =
@@ -57,4 +59,23 @@ export function createApproval({ request }, continues, decide) {
   buttons.append(approve, reject);
   element.append(buttons);
   return element;
+}
+
+/** Shows one card for every open gate, and leaves the others alone. */
+export function updateApprovals(container, { state, graph, canDecide, decide }) {
+  const wanted = state.openGates.map((gate) => String(gate.id));
+  for (const element of [...container.children]) {
+    if (!wanted.includes(element.dataset.id)) element.remove();
+  }
+  for (const gate of state.openGates) {
+    let element = [...container.children].find((each) => each.dataset.id === String(gate.id));
+    if (!element) {
+      const continues = graph.edges.some((edge) => edge.from === gate.node);
+      element = createApproval(gate, continues, (approved) => decide(gate.id, approved));
+      element.dataset.id = gate.id;
+      container.append(element);
+      element.scrollIntoView(); // the question and the warnings come first
+    }
+    element.querySelectorAll('button').forEach((button) => (button.disabled = !canDecide));
+  }
 }

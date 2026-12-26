@@ -1,9 +1,17 @@
+export const ENGINES = ['metal-gpu', 'ane-coreml', 'cpu-efficiency'] as const;
+
+/** Which part of the chip runs a model. */
+export type EngineTarget = (typeof ENGINES)[number];
+
 export type ChatMessage = {
   role: 'system' | 'user' | 'assistant';
   content: string;
 };
 
 export type GenerationRequest = {
+  /** Which model on which part of the chip. For engines that have several. */
+  target?: EngineTarget;
+  model?: string;
   messages: ChatMessage[];
   maxTokens: number;
   /** 0 always picks the likeliest token. Higher values are more varied. */

@@ -1,4 +1,4 @@
-// Stands in for python/worker.py, so that we can cause failures on purpose.
+// Stands in for python/worker_base.py, so that we can cause failures on purpose.
 // The content of the last message says how to behave.
 import { createInterface } from 'node:readline';
 

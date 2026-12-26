@@ -5,6 +5,17 @@ import { fileURLToPath } from 'node:url';
 
 const CACHE_FOLDER = join(homedir(), '.cache', 'orcasm');
 
+/**
+ * Our own programs, which run without a sandbox. An agent that could change
+ * them could do anything the next time that they start.
+ */
+export const OWN_FOLDERS = [
+  ...['dist', 'native', 'python', 'web'].map((name) =>
+    fileURLToPath(new URL(`../../${name}`, import.meta.url)),
+  ),
+  CACHE_FOLDER,
+];
+
 /** Orcasm's own Python environment, separate from the user's Pythons. */
 export const VENV_FOLDER = join(CACHE_FOLDER, 'venv');
 

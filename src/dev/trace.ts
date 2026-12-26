@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { GraphDescription, TimedEvent } from './events.js';
+import type { GraphDescription, TimedEvent } from '../runtime/events.js';
 
 /** Raise this when events change, because the page can't show the old ones. */
 const VERSION = 2;

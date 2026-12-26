@@ -26,6 +26,7 @@ export function installShutdownHandlers(): void {
   // By convention, the exit code for a signal is 128 + the signal's number.
   process.on('SIGINT', () => void shutdown(130));
   process.on('SIGTERM', () => void shutdown(143));
+  process.on('SIGHUP', () => void shutdown(129)); // the terminal was closed
 }
 
 /** Runs every registered cleanup, then ends the program. */
@@ -35,7 +36,8 @@ export async function shutdown(exitCode: number): Promise<void> {
   shuttingDown = true;
 
   setTimeout(() => process.exit(exitCode), CLEANUP_TIMEOUT_MS);
-  for (const cleanup of cleanups) {
+  // The newest first: it may still need what was set up before it.
+  for (const cleanup of cleanups.toReversed()) {
     try {
       await cleanup();
     } catch (error) {

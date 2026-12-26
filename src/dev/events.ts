@@ -1,0 +1,57 @@
+import type { Channel, Graph } from '../graph/graph.js';
+import type { AgentNode, HumanGateNode } from '../graph/nodes.js';
+import type { ApprovalRequest } from '../runtime/approval.js';
+import type { RunEvent, RunResult } from '../runtime/run-graph.js';
+import type { MemoryPressure } from '../system/memory-monitor.js';
+
+/** Everything that can happen in a run, as shown in the browser and recorded. */
+export type SessionEvent =
+  | RunEvent
+  | { type: 'start'; prompt: string }
+  /** A person has to decide. */
+  | { type: 'gate'; id: number; node: string; request: ApprovalRequest }
+  | { type: 'decision'; id: number; node: string; approved: boolean }
+  | { type: 'pressure'; level: MemoryPressure }
+  | { type: 'end'; reason: RunResult['reason'] | 'failed'; error: string | null };
+
+/** `at` counts milliseconds since the start of the run. */
+export type TimedEvent = SessionEvent & { at: number };
+
+/** The parts of a graph that the browser needs, as plain data. */
+export interface GraphDescription {
+  name: string;
+  nodes: (AgentDescription | GateDescription)[];
+  edges: { from: string; to: string; channel: Channel }[];
+}
+
+type AgentDescription = Pick<
+  AgentNode,
+  | 'kind'
+  | 'name'
+  | 'engine'
+  | 'model'
+  | 'instructions'
+  | 'priority'
+  | 'capabilities'
+  | 'resources'
+>;
+type GateDescription = Pick<HumanGateNode, 'kind' | 'name' | 'message' | 'command'>;
+
+export function describeGraph(graph: Graph): GraphDescription {
+  return {
+    name: graph.name,
+    nodes: graph.nodes.map((node) => {
+      if (node.kind === 'human-gate') {
+        const { kind, name, message, command } = node;
+        return { kind, name, message, command };
+      }
+      const { kind, name, engine, model, instructions, priority, capabilities, resources } = node;
+      return { kind, name, engine, model, instructions, priority, capabilities, resources };
+    }),
+    edges: graph.edges.map(({ from, to, channel }) => ({
+      from: from.name,
+      to: to.name,
+      channel,
+    })),
+  };
+}

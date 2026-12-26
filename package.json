@@ -26,7 +26,8 @@
   "files": [
     "dist",
     "native/build",
-    "python"
+    "python",
+    "web"
   ],
   "scripts": {
     "clean": "rm -rf dist",

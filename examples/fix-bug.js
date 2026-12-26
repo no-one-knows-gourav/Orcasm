@@ -9,6 +9,7 @@ import { createInterface } from 'node:readline/promises';
 import { AgentNode, defineGraph, HumanGateNode, MemoryBudget } from 'orcasm';
 import { installShutdownHandlers, onShutdown, shutdown } from '../dist/cli/shutdown.js';
 import { MlxEngine } from '../dist/engines/mlx-engine.js';
+import { formatApproval, revealHidden } from '../dist/runtime/approval.js';
 import { runGraph } from '../dist/runtime/run-graph.js';
 import { Scheduler } from '../dist/scheduler/scheduler.js';
 
@@ -63,7 +64,7 @@ function showChange({ path, before, after }) {
     execFileSync('diff', ['-u', '-L', path, '-L', path, oldFile, newFile]);
     console.log(`${path}: written, but nothing changed`);
   } catch (error) {
-    console.log(error.stdout.toString()); // diff "fails" if there are differences
+    console.log(revealHidden(error.stdout.toString())); // diff "fails" if there are differences
   }
 }
 
@@ -89,15 +90,14 @@ const { reason } = await runGraph(team, {
       if (event.action === 'run' || !event.ok) console.log(event.result);
     }
   },
-  async onGate(gate, text, changes) {
+  async onGate(request) {
     console.log('\n\n--- Your review ---');
-    if (changes.length === 0) console.log('No files were changed.');
-    changes.forEach(showChange);
+    request.changes.forEach(showChange);
     const terminal = createInterface({ input: process.stdin, output: process.stdout });
     terminal.on('SIGINT', () => process.kill(process.pid, 'SIGINT'));
-    const answer = await terminal.question(`${gate.message}\nCommand: ${gate.command} (y/n) `);
+    const answer = await terminal.question(`${formatApproval(request)}\nApprove? (y/n) `);
     terminal.close();
-    return answer.trim().toLowerCase() === 'y' ? text : null;
+    return answer.trim().toLowerCase() === 'y' ? request.text : null;
   },
 });
 console.log(`\n\nFinished: ${reason}`);

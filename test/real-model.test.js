@@ -115,7 +115,9 @@ describe('real model', { skip: !installed && 'model is not installed' }, () => {
     const scheduler = new Scheduler(engine);
     const running = new Set();
     let mostRunning = 0;
-    const ask = async (name, content, options = {}, signal = new AbortController().signal) => {
+    const ask = async (name, content, options = {}, cancelAfter = Infinity) => {
+      const controller = new AbortController();
+      let tokens = 0;
       const request = createRequest({
         messages: [{ role: 'user', content }],
         temperature: 0,
@@ -126,13 +128,13 @@ describe('real model', { skip: !installed && 'model is not installed' }, () => {
         mostRunning = Math.max(mostRunning, running.size);
       };
       let text = '';
-      for await (const event of scheduler.generate(request, signal, { onState })) {
+      for await (const event of scheduler.generate(request, controller.signal, { onState })) {
         if (event.type === 'done') return { text, ...event };
         text += event.text;
+        if (++tokens === cancelAfter) controller.abort();
       }
     };
-    const stop = new AbortController();
-    const story = ask('story', 'Write a long story.', { temperature: 0.9 }, stop.signal);
+    const story = ask('story', 'Write a long story.', { temperature: 0.9 }, 10);
     const long = `${'The sky is blue. '.repeat(300)}What colour is the sky? One word.`;
     const answers = await Promise.all([
       ask('france', 'What is the capital of France? One word.'),
@@ -140,7 +142,6 @@ describe('real model', { skip: !installed && 'model is not installed' }, () => {
       ask('count', 'Count from 1 to 10, separated by spaces. Only numbers.'),
       ask('too long', 'word '.repeat(40_000)).catch((error) => error),
     ]);
-    stop.abort();
     assert.match(answers[0].text, /Paris/);
     assert.match(answers[1].text, /blue/i);
     assert.match(answers[2].text, /1 2 3 4 5 6 7 8 9 10/);

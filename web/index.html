@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Orcasm</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="style.css">
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <header id="top">
+      <div>
+        <h1 id="name">Orcasm</h1>
+        <p id="folder"></p>
+      </div>
+      <form id="run" hidden>
+        <textarea id="prompt" rows="1" required aria-label="Task for the team" placeholder="Give the team a task"></textarea>
+        <button id="start" class="primary">Run</button>
+        <button id="stop" type="button">Stop</button>
+      </form>
+      <p id="status" role="status">Connecting …</p>
+    </header>
+
+    <main id="stage" aria-label="The team">
+      <ul id="figures"></ul>
+      <div id="viewport"></div>
+      <div id="zoom">
+        <button id="zoom-in" type="button" aria-label="Larger">+</button>
+        <button id="zoom-out" type="button" aria-label="Smaller">−</button>
+        <button id="zoom-fit" type="button">Fit</button>
+      </div>
+    </main>
+
+    <aside id="right">
+      <div id="gates"></div>
+      <header>
+        <h2 id="subject"></h2>
+        <button id="close" type="button" hidden>Close</button>
+      </header>
+      <div id="details"></div>
+    </aside>
+
+    <section id="bottom" aria-label="Measurements"></section>
+
+    <footer id="timeline">
+      <button id="back" type="button" aria-label="One step back">◀</button>
+      <button id="forward" type="button" aria-label="One step forward">▶</button>
+      <button id="live" type="button">Latest</button>
+      <input id="time" type="range" min="0" max="0" step="1" value="0" aria-label="Moment in the run">
+      <output id="moment"></output>
+    </footer>
+    <div id="tooltip" role="tooltip" hidden></div>
+  </body>
+</html>

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { VERSION } from '../version.js';
+import { dev, replay } from './dev.js';
 import { doctor } from './doctor.js';
 import { serve } from './serve.js';
 import { installShutdownHandlers, shutdown } from './shutdown.js';
@@ -15,6 +16,12 @@ Commands:
   serve          Run a model with an OpenAI-compatible API on localhost
                    -m, --model <name>   Model to load (must be downloaded)
                    -p, --port <number>  Port to listen on (default 8080)
+  dev <file>     Show the team that a file exports in the browser, and run it
+                   -p, --port <number>    Port to listen on (default 7070)
+                   --record <folder>      Save every run as a file, without texts
+                   --include-text         Save the texts as well
+                   --fake                 Use a pretend model
+  replay <file>  Step through a recorded run in the browser
 
 Options:
   -h, --help     Show this help
@@ -37,14 +44,24 @@ switch (argument) {
     process.exitCode = await doctor();
     break;
   case 'serve':
-    try {
-      await serve(process.argv.slice(3));
-    } catch (error) {
-      console.error(error instanceof Error ? error.message : error);
-      await shutdown(1);
-    }
+    await runUntilStopped(serve);
+    break;
+  case 'dev':
+    await runUntilStopped(dev);
+    break;
+  case 'replay':
+    await runUntilStopped(replay);
     break;
   default:
     console.error(`Unknown command: ${argument}\n\n${HELP}`);
     process.exitCode = 1; // non-zero tells the shell that we failed
+}
+
+async function runUntilStopped(command: (args: string[]) => Promise<void>): Promise<void> {
+  try {
+    await command(process.argv.slice(3));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    await shutdown(1);
+  }
 }

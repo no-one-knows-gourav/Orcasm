@@ -18,6 +18,7 @@ import {
   type ActionResult,
   type FileChange,
 } from '../tools/actions.js';
+import { describeApproval, type ApprovalRequest, type CommandRun } from './approval.js';
 
 // Agents should be reliable rather than creative.
 const TEMPERATURE = 0.1;
@@ -26,7 +27,15 @@ const MAX_COMMAND_OUTPUT_BYTES = 8_000; // it has to fit into a conversation
 
 export type RunEvent =
   | { type: 'state'; node: string; state: TaskState }
-  | { type: 'token'; node: string; text: string }
+  | { type: 'token'; node: string; text: string; contextMB?: number }
+  /** An agent finished an answer. It may give several in one turn. */
+  | {
+      type: 'answer';
+      node: string;
+      reason: 'stop' | 'length' | 'cancelled';
+      promptTokens: number;
+      completionTokens: number;
+    }
   /** An agent used a file or ran a command, or a gate ran its command. */
   | { type: 'action'; node: string; action: string; target: string; ok: boolean; result: string }
   | { type: 'message'; from: string; to: string; channel: Edge['channel']; text: string };
@@ -38,17 +47,10 @@ export interface RunOptions {
   /**
    * Asks a person to approve. Resolves to the text to pass on, or to null if
    * the person rejected it. If the gate has a command, it then runs WITHOUT a
-   * sandbox, and its output is passed on instead.
-   *
-   * `changes` are the files that agents wrote since the last approval. They
-   * are saved already, and a rejection does not undo them. Files changed by
-   * commands of an agent with `allowExec` are not included.
+   * sandbox, and its output is passed on instead. Show the whole request: it
+   * says what each answer leads to.
    */
-  onGate: (
-    gate: HumanGateNode,
-    text: string,
-    changes: FileChange[],
-  ) => Promise<string | null>;
+  onGate: (request: ApprovalRequest) => Promise<string | null>;
   onEvent?: (event: RunEvent) => void;
   /** A graph with a loop would never end by itself. Default: 10. */
   maxTurns?: number;
@@ -94,16 +96,18 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
   const conversations = new Map<GraphNode, ChatMessage[]>();
   const seenFiles = new Map<GraphNode, Set<string>>();
   const lastTurnOf = new Map<GraphNode, Promise<unknown>>();
+  // What agents did since a person last approved.
   const unapproved = new Map<string, FileChange>(); // by path
+  const unapprovedCommands = new Set<CommandRun>();
   const turns: Turn[] = [];
   let turnsStarted = 0;
   let reason: RunResult['reason'] = 'complete';
   let failure: { error: unknown } | null = null;
 
-  async function deliver(node: GraphNode, text: string): Promise<void> {
+  async function deliver(node: GraphNode, text: string, from: string): Promise<void> {
     // A node handles one message at a time, or its conversation would mix.
     const turn = (lastTurnOf.get(node) ?? Promise.resolve()).then(() =>
-      takeTurn(node, text),
+      takeTurn(node, text, from),
     );
     lastTurnOf.set(node, turn);
 
@@ -114,13 +118,17 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
         .filter((edge) => edge.from === node)
         .map(({ to, channel }) => {
           report({ type: 'message', from: node.name, to: to.name, channel, text: output });
-          return deliver(to, output);
+          return deliver(to, output, node.name);
         }),
     );
   }
 
   /** Never throws. Returns null if there is nothing to pass on. */
-  async function takeTurn(node: GraphNode, text: string): Promise<string | null> {
+  async function takeTurn(
+    node: GraphNode,
+    text: string,
+    from: string,
+  ): Promise<string | null> {
     if (signal.aborted) return null;
     if (turnsStarted === maxTurns) {
       if (reason === 'complete') reason = 'turn-limit';
@@ -129,7 +137,7 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
     turnsStarted++;
     try {
       const output =
-        node.kind === 'agent' ? await askAgent(node, text) : await askPerson(node, text);
+        node.kind === 'agent' ? await askAgent(node, text) : await askPerson(node, text, from);
       if (signal.aborted) return null;
       if (output === null) reason = 'rejected';
       else turns.push({ node: node.name, text: output });
@@ -194,6 +202,10 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
     const outcomes: Outcome[] = [];
     for (const action of actions) {
       if (signal.aborted) break;
+      // Noted even if it fails, because it may have done something before that.
+      if (action.type === 'run' && context.capabilities.allowExec) {
+        unapprovedCommands.add({ node: node.name, command: action.target });
+      }
       const result = await runAction(action, context);
       if (result.change) rememberChange(result.change);
       outcomes.push({ action, result });
@@ -235,24 +247,51 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
 
     let output = '';
     for await (const event of events) {
-      if (event.type !== 'token') continue;
+      if (event.type === 'done') {
+        report({ ...event, type: 'answer', node: node.name });
+        continue;
+      }
       output += event.text;
-      report({ type: 'token', node: node.name, text: event.text });
+      report({ ...event, node: node.name });
     }
     return output;
   }
 
-  async function askPerson(gate: HumanGateNode, text: string): Promise<string | null> {
+  async function askPerson(
+    gate: HumanGateNode,
+    text: string,
+    from: string,
+  ): Promise<string | null> {
     // Do not keep waiting for an answer once the run has been stopped.
     const stopped = Promise.withResolvers<null>();
     const onStop = () => stopped.resolve(null);
     signal.addEventListener('abort', onStop);
     try {
-      const changes = [...unapproved.values()];
-      const answer = await Promise.race([onGate(gate, text, changes), stopped.promise]);
-      if (answer === null || signal.aborted) return null;
-      for (const { path } of changes) unapproved.delete(path);
-      return gate.command === null ? answer : await runGateCommand(gate, gate.command);
+      for (let askedAgain = false; ; askedAgain = true) {
+        const changes = [...unapproved.values()];
+        const commandsRun = [...unapprovedCommands];
+        const request = describeApproval({
+          graph,
+          gate,
+          from,
+          text,
+          changes,
+          commandsRun,
+          folder,
+          askedAgain,
+        });
+        const answer = await Promise.race([onGate(request), stopped.promise]);
+        if (answer === null || signal.aborted) return null;
+
+        // A yes counts only for what the person has seen.
+        const sawEverything =
+          [...unapproved.values()].every((change) => changes.includes(change)) &&
+          [...unapprovedCommands].every((run) => commandsRun.includes(run));
+        if (!sawEverything) continue;
+        unapproved.clear();
+        unapprovedCommands.clear();
+        return gate.command === null ? answer : await runGateCommand(gate, gate.command);
+      }
     } finally {
       signal.removeEventListener('abort', onStop);
     }
@@ -292,7 +331,7 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
     stop.abort();
   }
 
-  await deliver(graph.nodes[0]!, options.prompt); // a graph is never empty
+  await deliver(graph.nodes[0]!, options.prompt, 'your task'); // a graph is never empty
 
   const failed = failure as { error: unknown } | null;
   if (failed) throw failed.error;
@@ -329,7 +368,7 @@ function startConversation(node: AgentNode): ChatMessage[] {
 }
 
 // Better to refuse than to quietly use the wrong model.
-function checkSupported(graph: Graph): void {
+export function checkSupported(graph: Graph): void {
   const agents = graph.nodes.filter((node) => node.kind === 'agent');
   const other = agents.find((agent) => agent.engine !== 'metal-gpu');
   if (other) throw new Error(`${other.name}: engine "${other.engine}" is not supported yet`);

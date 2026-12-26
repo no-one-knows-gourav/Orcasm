@@ -6,6 +6,7 @@ import { AgentNode, defineGraph, HumanGateNode, MemoryBudget } from 'orcasm';
 import { installShutdownHandlers, onShutdown, shutdown } from '../dist/cli/shutdown.js';
 import { FakeEngine } from '../dist/engines/fake-engine.js';
 import { MlxEngine } from '../dist/engines/mlx-engine.js';
+import { formatApproval } from '../dist/runtime/approval.js';
 import { runGraph } from '../dist/runtime/run-graph.js';
 import { Scheduler } from '../dist/scheduler/scheduler.js';
 import { watchMemoryPressure } from '../dist/system/memory-monitor.js';
@@ -53,12 +54,12 @@ const { reason } = await runGraph(team, {
     if (event.type === 'token') process.stdout.write(event.text);
     if (event.type === 'state') console.log(`\n[${event.node}: ${event.state}]`);
   },
-  async onGate(gate, text) {
+  async onGate(request) {
     const terminal = createInterface({ input: process.stdin, output: process.stdout });
     terminal.on('SIGINT', () => process.kill(process.pid, 'SIGINT'));
-    const answer = await terminal.question(`\n${gate.message} (y/n) `);
+    const answer = await terminal.question(`\n${formatApproval(request)}\nApprove? (y/n) `);
     terminal.close();
-    return answer.trim().toLowerCase() === 'y' ? text : null;
+    return answer.trim().toLowerCase() === 'y' ? request.text : null;
   },
 });
 console.log(`\nFinished: ${reason}`);

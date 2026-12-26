@@ -16,6 +16,9 @@ export const MEMORY_MONITOR = fileURLToPath(
   new URL('../../native/build/memory-monitor', import.meta.url),
 );
 
+/** The page that `orcasm dev` shows. */
+export const WEB_FOLDER = fileURLToPath(new URL('../../web', import.meta.url));
+
 /** Prefers Orcasm's own Python, and falls back to the one on the PATH. */
 export function findPython(): string {
   const venvPython = join(VENV_FOLDER, 'bin', 'python');

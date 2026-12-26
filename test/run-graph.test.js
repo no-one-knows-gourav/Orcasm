@@ -34,7 +34,7 @@ function run(graph, options = {}) {
   const result = runGraph(graph, {
     scheduler: new Scheduler(engine),
     prompt: 'task',
-    onGate: async (_gate, text) => text,
+    onGate: async ({ text }) => text,
     onEvent: (event) => events.push(event),
     ...options,
   });
@@ -103,7 +103,7 @@ test('branches both run, and the node where they meet takes a turn for each', as
 });
 
 test('a gate passes on what the person approved', async () => {
-  const onGate = async (node, text) => `${node.name} approved ${text}`;
+  const onGate = async ({ gate, text }) => `${gate} approved ${text}`;
   const { turns } = await run(gated, { onGate }).result;
   assert.equal(turns.at(-1).text, 'b(gate approved a(task))');
 });
@@ -187,7 +187,7 @@ test('an agent works on files, sees the results, and a person reviews', async (t
   const { result, events } = run(graph, {
     folder,
     scheduler: new Scheduler(engine),
-    onGate: async (_gate, text, changes) => {
+    onGate: async ({ text, changes }) => {
       reviewed = { text, changes };
       return text;
     },
@@ -260,4 +260,46 @@ test('files mentioned in the task are read first, if that is allowed', async (t)
     { role: 'assistant', content: '<read path="src/b.js"/>' },
     { role: 'user', content: 'Result of read "src/b.js":\ncode\n' },
   ]);
+});
+
+test('a yes does not cover changes made while the person was deciding', async (t) => {
+  const folder = project(t);
+  const graph = defineGraph('g', (g) => {
+    g.connect(a).to(gate).via('HUMAN_CHECKPOINT');
+    g.connect(a).to(editor).via('IPC_CONTROL');
+  });
+  const engine = new ScriptedEngine(['Look at this', '<write path="late.txt">\nx\n</write>', 'Done']);
+  const saved = Promise.withResolvers();
+  const requests = [];
+  const { result } = run(graph, {
+    folder,
+    scheduler: new Scheduler(engine),
+    onEvent: (event) => event.type === 'action' && saved.resolve(),
+    onGate: async (request) => {
+      requests.push(request);
+      await saved.promise;
+      return request.text;
+    },
+  });
+  assert.equal((await result).reason, 'complete');
+  assert.deepEqual(requests.map(({ changes }) => changes.map(({ path }) => path)), [[], ['late.txt']]);
+  assert.match(requests[1].warnings[0], /while you were deciding/);
+});
+
+test('a request lists commands that agents ran, until they are approved', async (t) => {
+  const runner = agent('runner', { capabilities: { fsRead: ['.'], allowExec: true } });
+  const second = new HumanGateNode('second', { message: 'And now?' });
+  const graph = defineGraph('g', (g) => {
+    g.connect(runner).to(gate).via('HUMAN_CHECKPOINT');
+    g.connect(gate).to(second).via('HUMAN_CHECKPOINT');
+  });
+  const engine = new ScriptedEngine(['<run>echo hi</run>', 'Done']);
+  const requests = [];
+  const onGate = async (request) => {
+    requests.push(request);
+    return request.text;
+  };
+  await run(graph, { folder: project(t), scheduler: new Scheduler(engine), onGate }).result;
+  assert.deepEqual(requests.map((r) => r.commandsRun), [[{ node: 'runner', command: 'echo hi' }], []]);
+  assert.deepEqual(requests.map((r) => r.from), ['runner', 'gate']);
 });

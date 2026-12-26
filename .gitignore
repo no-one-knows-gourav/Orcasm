@@ -1,6 +1,7 @@
 # Generated: rebuilt with `npm install` / `npm run build`
 node_modules/
 dist/
+native/build/
 *.tgz
 
 # Machine-specific

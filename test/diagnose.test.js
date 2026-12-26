@@ -7,6 +7,7 @@ const healthy = {
   appleSilicon: true,
   chip: 'Apple M4',
   memoryGB: 32,
+  memoryPressure: 'normal',
   macosVersion: '15.1',
   nodeVersion: '22.11.0',
   python: {
@@ -37,6 +38,12 @@ test('a healthy Mac passes every check', () => {
 
 test('low memory is a warning, not a failure', () => {
   assert.equal(statusOf('Memory', { ...healthy, memoryGB: 8 }), 'warn');
+});
+
+test('memory pressure, or not knowing it, is only a warning', () => {
+  for (const memoryPressure of ['warn', 'critical', null]) {
+    assert.equal(statusOf('Pressure', { ...healthy, memoryPressure }), 'warn');
+  }
 });
 
 test('an old macOS fails', () => {

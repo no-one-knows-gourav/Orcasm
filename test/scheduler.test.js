@@ -36,14 +36,51 @@ class LoggingEngine {
   }
 }
 
-function setup(options) {
-  const engine = new LoggingEngine();
+/** Can also move contexts out of memory. Checks that this is done correctly. */
+class EvictingEngine extends LoggingEngine {
+  inMemory = new Set();
+  mostInMemory = 0;
+  evictWorks = true;
+  sizes = {}; // contextMB by name
+  evicted = [];
+
+  generate(request, signal) {
+    const name = request.messages[0].content.split(' ')[0];
+    const events = super.generate(request, signal);
+    let busy = false;
+    const next = async () => {
+      busy = true;
+      if (!signal.aborted) this.inMemory.add(name);
+      this.mostInMemory = Math.max(this.mostInMemory, this.inMemory.size);
+      const result = await events.next();
+      if (result.value?.type === 'token') result.value.contextMB = this.sizes[name] ?? 1;
+      if (result.value?.type === 'done') this.inMemory.delete(name);
+      busy = false;
+      return result;
+    };
+    const evict = async () => {
+      assert.equal(busy, false, 'evicted while producing a token');
+      await nextTick();
+      if (this.evictWorks) {
+        this.inMemory.delete(name);
+        this.evicted.push(name);
+      }
+      return this.evictWorks;
+    };
+    return {
+      [Symbol.asyncIterator]: () => ({ next, return: () => events.return() }),
+      evict,
+    };
+  }
+}
+
+function setup(options, engine = new LoggingEngine()) {
   const scheduler = new Scheduler(engine, options);
-  const run = async (prompt, priority, { signal = never, states = [] } = {}) => {
+  const run = async (prompt, priority, { signal = never, states = [], softCapMB } = {}) => {
     const request = createRequest({ messages: [{ role: 'user', content: prompt }] });
     let text = '';
     const onState = (state) => states.push(state);
-    for await (const event of scheduler.generate(request, signal, { priority, onState })) {
+    for await (const event of scheduler.generate(request, signal, { priority, onState, softCapMB })) {
       if (event.type === 'token') text += event.text;
       else return { text, reason: event.reason, states };
     }
@@ -51,11 +88,47 @@ function setup(options) {
   return { engine, scheduler, run };
 }
 
-test('equal tasks run one after the other, in order of arrival', async () => {
-  const { engine, run } = setup();
+test('without batching, equal tasks run in order of arrival', async () => {
+  const { engine, run } = setup({ maxBatch: 1 });
   await Promise.all([run('a 3'), run('b 2'), run('c 1')]);
   assert.equal(engine.log.join(''), 'aaabbc');
   assert.equal(engine.open, 0);
+});
+
+test('equal tasks run together, and others join as soon as there is room', async () => {
+  const { engine, run } = setup({ maxBatch: 2 });
+  await Promise.all([run('a 3'), run('b 1'), run('c 3'), run('x 2', 'background')]);
+  // a starts at once. b joins, and c takes its place. x is less urgent, so it
+  // waits although there is room at the end.
+  assert.equal(engine.log.join(''), 'aabacccxx');
+});
+
+test('a group must fit into memory, where all are as large as the largest', async () => {
+  const runTwo = async (sizes) => {
+    const engine = new EvictingEngine();
+    engine.sizes = sizes;
+    const { run } = setup({ maxContextMB: 100 }, engine);
+    await Promise.all([run('a 5'), run('b 5')]);
+    return [engine.log.join(''), engine.evicted];
+  };
+  assert.deepEqual(await runTwo({ a: 50, b: 10 }), ['aababababb', []]);
+  assert.deepEqual(await runTwo({ a: 60, b: 10 }), ['aaaaabbbbb', []]);
+  // The size of b is only known after its first step.
+  assert.deepEqual(await runTwo({ a: 30, b: 60 }), ['aabaaabbbb', []]);
+  assert.deepEqual(await runTwo({ a: 50, b: 60 }), ['aabaaabbbb', ['b']]);
+});
+
+test('empty tokens are not passed on', async () => {
+  const engine = {
+    async *generate() {
+      yield { type: 'token', text: '' };
+      yield { type: 'token', text: 'x' };
+      yield { type: 'done', reason: 'stop', promptTokens: 1, completionTokens: 1 };
+    },
+  };
+  const request = createRequest({ messages: [{ role: 'user', content: 'hi' }] });
+  const events = await Array.fromAsync(new Scheduler(engine).generate(request, never));
+  assert.deepEqual(events.map((event) => event.text), ['x', undefined]);
 });
 
 test('waiting tasks run by priority, not by arrival', async () => {
@@ -89,7 +162,7 @@ test('an urgent task interrupts, and the other one continues afterwards', async 
 
 test('a background task that waited long enough gets its turn', async (t) => {
   t.mock.timers.enable({ apis: ['Date'] });
-  const { engine, run } = setup({ promoteAfterMs: 1000 });
+  const { engine, run } = setup({ promoteAfterMs: 1000, maxBatch: 1 });
   // Every interactive task is followed by another one, five times.
   const followers = [];
   engine.onToken = (name) => {
@@ -122,7 +195,7 @@ test('cancelling works while waiting, running and suspended', async () => {
   const first = await run('s 9999', 'interactive', { signal: suspended.signal });
   const [r, w] = await Promise.all(tasks);
 
-  assert.deepEqual(first.states, ['QUEUED', 'RUNNING', 'SUSPENDED', 'RUNNING', 'CANCELLED']);
+  assert.deepEqual(first.states, ['QUEUED', 'RUNNING', 'SUSPENDED', 'CANCELLED']);
   assert.deepEqual(w.states, ['QUEUED', 'CANCELLED']);
   assert.equal(r.reason, 'cancelled');
   assert.deepEqual(engine.log, ['s', 'r', 'r', 'r', 'r', 'r']);
@@ -167,4 +240,168 @@ test('only a limited number of tasks hold memory', async () => {
   while (tasks.length) await tasks.pop();
   assert.equal(engine.mostOpen, 2);
   assert.equal(engine.log.length, 9);
+});
+
+/** Starts a, then b interrupts a, then c interrupts b. */
+async function interruptTwice(engine) {
+  const { run } = setup({ maxInMemory: 1 }, engine);
+  let b;
+  let c;
+  engine.onToken = (name, count) => {
+    if (count !== 2) return;
+    if (name === 'a') b = run('b 3', 'interactive');
+    if (name === 'b') c = run('c 3', 'critical');
+  };
+  const a = await run('a 3', 'background');
+  return [a, await b, await c];
+}
+
+test('an urgent task gets memory by evicting a less urgent one', async () => {
+  const engine = new EvictingEngine();
+  const results = await interruptTwice(engine);
+  assert.equal(engine.log.join(''), 'aabbcccba');
+  assert.equal(engine.mostInMemory, 1);
+  assert.deepEqual(results.map((r) => r.text), ['a0 a1 a2 ', 'b0 b1 b2 ', 'c0 c1 c2 ']);
+  assert.deepEqual(results[0].states, [
+    'QUEUED',
+    'RUNNING',
+    'SUSPENDED',
+    'EVICTED',
+    'RUNNING',
+    'DONE',
+  ]);
+});
+
+test('if evicting fails, urgent tasks wait instead', async () => {
+  const engine = new EvictingEngine();
+  engine.evictWorks = false;
+  await interruptTwice(engine);
+  assert.equal(engine.log.join(''), 'aaabbbccc');
+  assert.equal(engine.mostInMemory, 1);
+});
+
+test('equal tasks do not evict each other', async () => {
+  const engine = new EvictingEngine();
+  const { run } = setup({ maxInMemory: 1 }, engine);
+  const results = await Promise.all([run('a 3'), run('b 3')]);
+  for (const { states } of results) assert.deepEqual(states, ['QUEUED', 'RUNNING', 'DONE']);
+});
+
+test('a caller who stops reading loses its memory to others', async () => {
+  const engine = new EvictingEngine();
+  const { scheduler, run } = setup({ maxInMemory: 1 }, engine);
+  const request = createRequest({ messages: [{ role: 'user', content: 'stalled 40' }] });
+  const stalled = scheduler.generate(request, never);
+  await stalled.next();
+  assert.equal((await run('other 3')).reason, 'stop');
+
+  let rest = 0;
+  for await (const event of stalled) if (event.type === 'token') rest++;
+  assert.equal(rest, 39, 'it continues without losing anything');
+});
+
+test('cancelling an evicted task does not load it again', async () => {
+  const engine = new EvictingEngine();
+  const { run } = setup({ maxInMemory: 1 }, engine);
+  const controller = new AbortController();
+  let urgent;
+  engine.onToken = (name, count) => {
+    if (name === 'a' && count === 1) urgent = run('u 4', 'critical');
+    if (name === 'u' && count === 2) controller.abort();
+  };
+  const a = await run('a 9', 'background', { signal: controller.signal });
+  assert.equal(a.reason, 'cancelled');
+  assert.ok(a.states.includes('EVICTED'));
+  assert.equal((await urgent).reason, 'stop');
+  assert.equal(engine.mostInMemory, 1);
+});
+
+/** Starts a (background), b (interactive) and c (critical), each interrupting the last. */
+async function nested(options, sizes, softCaps = {}) {
+  const engine = new EvictingEngine();
+  engine.sizes = sizes;
+  const { run } = setup(options, engine);
+  const started = [];
+  const start = (name, priority) =>
+    started.push(run(`${name} 3`, priority, { softCapMB: softCaps[name] }));
+  engine.onToken = (name, count) => {
+    if (name === 'a' && count === 1) start('b', 'interactive');
+    if (name === 'b' && count === 1) start('c', 'critical');
+  };
+  start('a', 'background');
+  for (const task of started) assert.equal((await task).reason, 'stop');
+  return engine.evicted;
+}
+
+test('contexts are evicted when together they are too large', async () => {
+  assert.deepEqual(await nested({ maxContextMB: 100 }, { a: 30, b: 30, c: 30 }), []);
+  assert.deepEqual(await nested({ maxContextMB: 100 }, { a: 50, b: 40, c: 30 }), ['a']);
+  // One task may exceed the limit alone. There is nothing better to do.
+  assert.deepEqual(await nested({ maxContextMB: 100 }, { a: 1, b: 1, c: 500 }), ['a', 'b']);
+});
+
+test('a task above its soft cap is evicted before a less urgent one', async () => {
+  const sizes = { a: 10, b: 50, c: 50 };
+  assert.deepEqual(await nested({ maxContextMB: 100 }, sizes, { b: 20 }), ['b']);
+});
+
+test('under pressure, only the running task stays in memory', async () => {
+  const engine = new EvictingEngine();
+  const { scheduler, run } = setup({}, engine);
+  let urgent;
+  engine.onToken = (name, count) => {
+    if (name === 'a' && count === 1) urgent = run('u 4', 'critical');
+    if (name === 'u' && count === 2) scheduler.setMemoryPressure('warn');
+    if (name === 'u' && count === 4) assert.deepEqual([...engine.inMemory], ['u']);
+  };
+  const a = await run('a 3', 'interactive');
+  await urgent;
+  assert.deepEqual(engine.evicted, ['a']);
+  assert.equal(a.text, 'a0 a1 a2 ');
+});
+
+test('at "warn", background work stops until it is promoted', async () => {
+  const engine = new EvictingEngine();
+  const { scheduler, run } = setup({ promoteAfterMs: 40 }, engine);
+  engine.onToken = (_name, count) => {
+    if (count === 2) scheduler.setMemoryPressure('warn');
+  };
+  const started = performance.now();
+  const { states } = await run('a 4', 'background');
+  assert.ok(performance.now() - started >= 35, 'it waited');
+  assert.deepEqual(states, [
+    'QUEUED',
+    'RUNNING',
+    'SUSPENDED',
+    'EVICTED',
+    'RUNNING',
+    'DONE',
+  ]);
+});
+
+test('at "critical", background work waits for the pressure to end', async () => {
+  const engine = new EvictingEngine();
+  const { scheduler, run } = setup({ promoteAfterMs: 1 }, engine);
+  engine.onToken = (name, count) => {
+    if (name === 'a' && count === 2) scheduler.setMemoryPressure('critical');
+  };
+  const background = run('a 4', 'background');
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal((await run('i 2', 'interactive')).reason, 'stop', 'others still run');
+  assert.equal(engine.log.join(''), 'aaii');
+  assert.equal(engine.inMemory.size, 0);
+
+  scheduler.setMemoryPressure('normal');
+  assert.equal((await background).text, 'a0 a1 a2 a3 ');
+});
+
+test('pressure does no harm if contexts cannot be evicted', async () => {
+  const { engine, scheduler, run } = setup();
+  let urgent;
+  engine.onToken = (name, count) => {
+    if (name === 'a' && count === 1) urgent = run('u 2', 'critical');
+    if (name === 'u') scheduler.setMemoryPressure('critical');
+  };
+  assert.equal((await run('a 3', 'interactive')).reason, 'stop');
+  await urgent;
 });

@@ -1,5 +1,6 @@
 import { totalmem } from 'node:os';
-import { findPython } from './paths.js';
+import type { MemoryPressure } from './memory-monitor.js';
+import { findPython, MEMORY_MONITOR } from './paths.js';
 import { isAppleSilicon } from './platform.js';
 import { runCommand } from './run-command.js';
 
@@ -18,6 +19,7 @@ export interface SystemInfo {
   appleSilicon: boolean;
   chip: string | null;
   memoryGB: number;
+  memoryPressure: MemoryPressure | null;
   macosVersion: string | null;
   nodeVersion: string;
   python: PythonInfo | null;
@@ -44,12 +46,18 @@ async function inspectPython(): Promise<PythonInfo | null> {
   return output === null ? null : (JSON.parse(output) as PythonInfo);
 }
 
+async function inspectMemoryPressure(): Promise<MemoryPressure | null> {
+  const output = await runCommand(MEMORY_MONITOR, ['--once']);
+  return output === null ? null : JSON.parse(output).level;
+}
+
 /** Collects facts about this computer. Does not judge them. */
 export async function inspectSystem(): Promise<SystemInfo> {
-  // Start all three programs at once, then wait for all of them.
-  const [chip, macosVersion, python] = await Promise.all([
+  // Start all the programs at once, then wait for all of them.
+  const [chip, macosVersion, memoryPressure, python] = await Promise.all([
     runCommand('/usr/sbin/sysctl', ['-n', 'machdep.cpu.brand_string']),
     runCommand('/usr/bin/sw_vers', ['-productVersion']),
+    inspectMemoryPressure(),
     inspectPython(),
   ]);
 
@@ -57,6 +65,7 @@ export async function inspectSystem(): Promise<SystemInfo> {
     appleSilicon: isAppleSilicon(),
     chip,
     memoryGB: Math.round(totalmem() / 1024 ** 3),
+    memoryPressure,
     macosVersion,
     nodeVersion: process.versions.node,
     python,

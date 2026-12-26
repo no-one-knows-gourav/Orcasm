@@ -1,7 +1,7 @@
 // Uses the real model. Skipped on computers where it is not installed.
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { createRequest, InvalidRequestError } from '../dist/engines/engine.js';
@@ -18,9 +18,18 @@ const modelFolder = join(
 const installed = existsSync(VENV_FOLDER) && existsSync(modelFolder);
 
 describe('real model', { skip: !installed && 'model is not installed' }, () => {
-  const engine = new MlxEngine({ model });
+  const contextsFolder = mkdtempSync(join(tmpdir(), 'orcasm-'));
+  const engine = new MlxEngine({ model, contextsFolder });
   before(() => engine.start());
-  after(() => engine.close());
+  after(async () => {
+    await engine.close();
+    assert.deepEqual(readdirSync(contextsFolder), [], 'the worker cleans up');
+    rmSync(contextsFolder, { recursive: true });
+  });
+  const savedFiles = () =>
+    readdirSync(contextsFolder, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => join(entry.parentPath, entry.name));
 
   async function run(content, options = {}, onToken = () => {}, signal) {
     const request = createRequest({
@@ -29,9 +38,11 @@ describe('real model', { skip: !installed && 'model is not installed' }, () => {
       ...options,
     });
     let text = '';
+    let contextMB;
     for await (const event of engine.generate(request, signal ?? new AbortController().signal)) {
-      if (event.type === 'done') return { text, ...event };
+      if (event.type === 'done') return { text, contextMB, ...event };
       text += event.text;
+      contextMB = event.contextMB;
       onToken();
     }
   }
@@ -41,6 +52,7 @@ describe('real model', { skip: !installed && 'model is not installed' }, () => {
     assert.match(result.text, /Paris/);
     assert.equal(result.reason, 'stop');
     assert.ok(result.promptTokens > 0 && result.completionTokens > 0);
+    assert.ok(result.contextMB > 1 && result.contextMB < 100, `${result.contextMB} MB`);
   });
 
   test('respects the token limit', async () => {
@@ -58,34 +70,121 @@ describe('real model', { skip: !installed && 'model is not installed' }, () => {
     assert.match((await run('Say the word hello.')).text, /hello/i);
   });
 
-  test('an interrupted answer is identical to an uninterrupted one', async () => {
+  // One is paused in memory, the other is saved to disk and loaded again.
+  for (const [maxInMemory, how] of [[2, 'interrupted'], [1, 'evicted']]) {
+    test(`an ${how} answer is identical to an undisturbed one`, async () => {
+      const scheduler = new Scheduler(engine, { maxInMemory });
+      const signal = new AbortController().signal;
+      const order = [];
+      const start = async (name, content, priority, onToken = () => {}) => {
+        const request = createRequest({
+          messages: [{ role: 'user', content }],
+          temperature: 0,
+          maxTokens: 60,
+        });
+        const states = [];
+        const onState = (state) => states.push(state);
+        let text = '';
+        for await (const event of scheduler.generate(request, signal, { priority, onState })) {
+          if (event.type === 'token') text += event.text;
+          order.push(name);
+          onToken();
+        }
+        return { text, states };
+      };
+      const question = 'Explain photosynthesis.';
+      const expected = await start('alone', question, 'background');
+
+      let filesWhileUrgent;
+      let urgent;
+      const slow = await start('slow', question, 'background', () => {
+        urgent ??= start('urgent', 'Say hello.', 'critical', () => {
+          filesWhileUrgent ??= savedFiles().map((file) => statSync(file).mode & 0o777);
+        });
+      });
+      await urgent;
+      assert.equal(slow.text, expected.text);
+      assert.ok(order.lastIndexOf('urgent') < order.lastIndexOf('slow'));
+      assert.equal(slow.states.includes('EVICTED'), how === 'evicted');
+      assert.deepEqual(filesWhileUrgent, how === 'evicted' ? [0o600] : []);
+      assert.deepEqual(savedFiles(), [], 'the file is deleted after loading');
+    });
+  }
+
+  test('answers made together are correct, also when others join and leave', async () => {
     const scheduler = new Scheduler(engine);
-    const signal = new AbortController().signal;
-    const order = [];
-    const start = async (name, content, priority, onToken = () => {}) => {
+    const running = new Set();
+    let mostRunning = 0;
+    const ask = async (name, content, options = {}, signal = new AbortController().signal) => {
+      const request = createRequest({
+        messages: [{ role: 'user', content }],
+        temperature: 0,
+        ...options,
+      });
+      const onState = (state) => {
+        state === 'RUNNING' ? running.add(name) : running.delete(name);
+        mostRunning = Math.max(mostRunning, running.size);
+      };
+      let text = '';
+      for await (const event of scheduler.generate(request, signal, { onState })) {
+        if (event.type === 'done') return { text, ...event };
+        text += event.text;
+      }
+    };
+    const stop = new AbortController();
+    const story = ask('story', 'Write a long story.', { temperature: 0.9 }, stop.signal);
+    const long = `${'The sky is blue. '.repeat(300)}What colour is the sky? One word.`;
+    const answers = await Promise.all([
+      ask('france', 'What is the capital of France? One word.'),
+      ask('long', long),
+      ask('count', 'Count from 1 to 10, separated by spaces. Only numbers.'),
+      ask('too long', 'word '.repeat(40_000)).catch((error) => error),
+    ]);
+    stop.abort();
+    assert.match(answers[0].text, /Paris/);
+    assert.match(answers[1].text, /blue/i);
+    assert.match(answers[2].text, /1 2 3 4 5 6 7 8 9 10/);
+    assert.ok(answers[3] instanceof InvalidRequestError);
+    assert.equal((await story).reason, 'cancelled');
+    assert.ok(mostRunning >= 3, `${mostRunning} ran together`);
+  });
+
+  test('tasks can be evicted while they run together', async () => {
+    const scheduler = new Scheduler(engine);
+    let tokens = 0;
+    let filesUnderPressure = 0;
+    const ask = async (content) => {
       const request = createRequest({
         messages: [{ role: 'user', content }],
         temperature: 0,
         maxTokens: 60,
       });
+      const states = [];
+      const onState = (state) => states.push(state);
       let text = '';
-      for await (const event of scheduler.generate(request, signal, { priority })) {
+      const signal = new AbortController().signal;
+      for await (const event of scheduler.generate(request, signal, { onState })) {
         if (event.type === 'token') text += event.text;
-        order.push(name);
-        onToken();
+        if (++tokens === 15) scheduler.setMemoryPressure('warn');
+        if (tokens === 25) {
+          filesUnderPressure = savedFiles().length;
+          scheduler.setMemoryPressure('normal');
+        }
       }
-      return text;
+      return { text, evicted: states.includes('EVICTED') };
     };
-    const question = 'Explain photosynthesis.';
-    const expected = await start('alone', question, 'background');
-
-    let urgent;
-    const interrupted = await start('slow', question, 'background', () => {
-      urgent ??= start('urgent', 'Say hello.', 'critical');
+    const answers = await Promise.all([
+      ask('Count from 1 to 20, separated by spaces. Only numbers.'),
+      ask('Count from 21 to 40, separated by spaces. Only numbers.'),
+      ask('Count from 41 to 60, separated by spaces. Only numbers.'),
+    ]);
+    assert.equal(filesUnderPressure, 2);
+    assert.equal(answers.filter(({ evicted }) => evicted).length, 2);
+    answers.forEach(({ text }, i) => {
+      const numbers = Array.from({ length: 15 }, (_, n) => i * 20 + n + 1).join(' ');
+      assert.ok(text.includes(numbers), text);
     });
-    await urgent;
-    assert.equal(interrupted, expected);
-    assert.ok(order.lastIndexOf('urgent') < order.lastIndexOf('slow'));
+    assert.deepEqual(savedFiles(), []);
   });
 
   test('rejects a prompt that is longer than the model allows', async () => {

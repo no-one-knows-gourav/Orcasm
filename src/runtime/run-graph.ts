@@ -6,10 +6,29 @@ import {
 import type { Edge, Graph } from '../graph/graph.js';
 import type { AgentNode, GraphNode, HumanGateNode } from '../graph/nodes.js';
 import type { Scheduler, TaskState } from '../scheduler/scheduler.js';
+import { runProcess } from '../system/run-process.js';
+import {
+  describeActions,
+  findMentionedFiles,
+  findMissingReads,
+  parseActions,
+  runAction,
+  type Action,
+  type ActionContext,
+  type ActionResult,
+  type FileChange,
+} from '../tools/actions.js';
+
+// Agents should be reliable rather than creative.
+const TEMPERATURE = 0.1;
+const GATE_COMMAND_TIMEOUT_MS = 10 * 60_000;
+const MAX_COMMAND_OUTPUT_BYTES = 8_000; // it has to fit into a conversation
 
 export type RunEvent =
   | { type: 'state'; node: string; state: TaskState }
   | { type: 'token'; node: string; text: string }
+  /** An agent used a file or ran a command, or a gate ran its command. */
+  | { type: 'action'; node: string; action: string; target: string; ok: boolean; result: string }
   | { type: 'message'; from: string; to: string; channel: Edge['channel']; text: string };
 
 export interface RunOptions {
@@ -17,14 +36,27 @@ export interface RunOptions {
   /** The task, given to the graph's first node. */
   prompt: string;
   /**
-   * Asks a person to approve `text`. Resolves to the text to pass on, or to
-   * null if the person rejected it.
+   * Asks a person to approve. Resolves to the text to pass on, or to null if
+   * the person rejected it. If the gate has a command, it then runs WITHOUT a
+   * sandbox, and its output is passed on instead.
+   *
+   * `changes` are the files that agents wrote since the last approval. They
+   * are saved already, and a rejection does not undo them. Files changed by
+   * commands of an agent with `allowExec` are not included.
    */
-  onGate: (gate: HumanGateNode, text: string) => Promise<string | null>;
+  onGate: (
+    gate: HumanGateNode,
+    text: string,
+    changes: FileChange[],
+  ) => Promise<string | null>;
   onEvent?: (event: RunEvent) => void;
   /** A graph with a loop would never end by itself. Default: 10. */
   maxTurns?: number;
-  /** The most tokens an agent may write in one turn. */
+  /** The project folder. Default: the current folder. */
+  folder?: string;
+  /** How often an agent may use files or commands in one turn. Default: 8. */
+  maxStepsPerTurn?: number;
+  /** The most tokens an agent may write at a time. */
   maxTokensPerTurn?: number;
   signal?: AbortSignal;
 }
@@ -53,13 +85,16 @@ export interface RunResult {
 export async function runGraph(graph: Graph, options: RunOptions): Promise<RunResult> {
   checkSupported(graph);
   const { scheduler, onGate, onEvent = () => {}, maxTurns = 10 } = options;
+  const { folder = process.cwd(), maxStepsPerTurn = 8 } = options;
 
   // Aborted by the caller, or by us when a node fails.
   const stop = new AbortController();
   const signal = AbortSignal.any([stop.signal, ...(options.signal ? [options.signal] : [])]);
 
   const conversations = new Map<GraphNode, ChatMessage[]>();
+  const seenFiles = new Map<GraphNode, Set<string>>();
   const lastTurnOf = new Map<GraphNode, Promise<unknown>>();
+  const unapproved = new Map<string, FileChange>(); // by path
   const turns: Turn[] = [];
   let turnsStarted = 0;
   let reason: RunResult['reason'] = 'complete';
@@ -110,13 +145,91 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
     const conversation = conversations.get(node) ?? startConversation(node);
     conversations.set(node, conversation);
     conversation.push({ role: 'user', content: text });
+    const seen = seenFiles.get(node) ?? new Set();
+    seenFiles.set(node, seen);
 
+    const { capabilities, resources } = node;
+    const canAct = describeActions(capabilities) !== null;
+    const context = { folder, capabilities, signal, seenFiles: seen };
+
+    if (capabilities.fsRead.length > 0) {
+      // A token is about 4 bytes, so this is at most a quarter of the context.
+      const mentioned = findMentionedFiles(text, context, resources.maxContextTokens);
+      const reads = await perform(node, mentioned, context);
+      const allowed = reads.filter(({ result }) => result.ok);
+      if (allowed.length > 0) addReads(conversation, allowed);
+    }
+
+    // The agent answers, we do what it asked for, it sees the results and
+    // answers again, until it asks for nothing more.
+    for (let step = 1; ; step++) {
+      const answer = await generateAnswer(node, conversation);
+      const actions = canAct ? parseActions(answer) : [];
+      if (actions.length === 0 || step > maxStepsPerTurn || signal.aborted) {
+        conversation.push({ role: 'assistant', content: answer });
+        return answer;
+      }
+
+      // Changing a file without having seen it goes wrong. Continue as if the
+      // agent had asked to read it. In our tests, a small model succeeded far
+      // more often this way than after an error.
+      const missingReads = await findMissingReads(actions, context);
+      if (missingReads.length > 0) {
+        addReads(conversation, await perform(node, missingReads, context));
+      } else {
+        const outcomes = await perform(node, actions, context);
+        conversation.push(
+          { role: 'assistant', content: answer },
+          { role: 'user', content: describeOutcomes(outcomes) },
+        );
+      }
+    }
+  }
+
+  async function perform(
+    node: AgentNode,
+    actions: Action[],
+    context: ActionContext,
+  ): Promise<Outcome[]> {
+    const outcomes: Outcome[] = [];
+    for (const action of actions) {
+      if (signal.aborted) break;
+      const result = await runAction(action, context);
+      if (result.change) rememberChange(result.change);
+      outcomes.push({ action, result });
+      report({
+        type: 'action',
+        node: node.name,
+        action: action.type,
+        target: action.target,
+        ok: result.ok,
+        result: result.text,
+      });
+    }
+    return outcomes;
+  }
+
+  // If a file is written twice, the person should see the whole difference.
+  function rememberChange(change: FileChange): void {
+    const earlier = unapproved.get(change.path);
+    unapproved.set(change.path, earlier ? { ...change, before: earlier.before } : change);
+  }
+
+  async function generateAnswer(
+    node: AgentNode,
+    conversation: ChatMessage[],
+  ): Promise<string> {
     const request = {
-      ...createRequest({ messages: conversation, maxTokens: options.maxTokensPerTurn }),
+      ...createRequest({
+        messages: conversation,
+        maxTokens: options.maxTokensPerTurn,
+        temperature: TEMPERATURE,
+      }),
       maxContextTokens: node.resources.maxContextTokens,
     };
     const events: AsyncIterable<GenerationEvent> = scheduler.generate(request, signal, {
       priority: node.priority,
+      softCapMB: node.resources.softCapMB,
       onState: (state) => report({ type: 'state', node: node.name, state }),
     });
 
@@ -126,7 +239,6 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
       output += event.text;
       report({ type: 'token', node: node.name, text: event.text });
     }
-    conversation.push({ role: 'assistant', content: output });
     return output;
   }
 
@@ -136,10 +248,34 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
     const onStop = () => stopped.resolve(null);
     signal.addEventListener('abort', onStop);
     try {
-      return await Promise.race([onGate(gate, text), stopped.promise]);
+      const changes = [...unapproved.values()];
+      const answer = await Promise.race([onGate(gate, text, changes), stopped.promise]);
+      if (answer === null || signal.aborted) return null;
+      for (const { path } of changes) unapproved.delete(path);
+      return gate.command === null ? answer : await runGateCommand(gate, gate.command);
     } finally {
       signal.removeEventListener('abort', onStop);
     }
+  }
+
+  async function runGateCommand(gate: HumanGateNode, command: string): Promise<string> {
+    const { exitCode, output, timedOut } = await runProcess('/bin/sh', ['-c', command], {
+      folder,
+      timeoutMs: GATE_COMMAND_TIMEOUT_MS,
+      maxOutputBytes: MAX_COMMAND_OUTPUT_BYTES,
+      signal,
+    });
+    const ending = timedOut ? 'took too long and was stopped' : `ended with exit code ${exitCode}`;
+    const result = `The command "${command}" ${ending}.\n\nOutput:\n${output || '(none)'}`;
+    report({
+      type: 'action',
+      node: gate.name,
+      action: 'run',
+      target: command,
+      ok: exitCode === 0,
+      result: output,
+    });
+    return result;
   }
 
   function report(event: RunEvent): void {
@@ -164,8 +300,32 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
   return { reason, turns };
 }
 
+interface Outcome {
+  action: Action;
+  result: ActionResult;
+}
+
+function describeOutcomes(outcomes: Outcome[]): string {
+  return outcomes
+    .map(({ action: { type, target }, result }) => {
+      return `${result.ok ? 'Result' : 'ERROR'} of ${type} "${target}":\n${result.text}`;
+    })
+    .join('\n\n');
+}
+
+/** Adds files to a conversation as if the agent had asked to read them. */
+function addReads(conversation: ChatMessage[], outcomes: Outcome[]): void {
+  const tags = outcomes.map(({ action }) => `<read path="${action.target}"/>`);
+  conversation.push(
+    { role: 'assistant', content: tags.join('\n') },
+    { role: 'user', content: describeOutcomes(outcomes) },
+  );
+}
+
 function startConversation(node: AgentNode): ChatMessage[] {
-  return node.instructions ? [{ role: 'system', content: node.instructions }] : [];
+  const parts = [node.instructions, describeActions(node.capabilities)];
+  const content = parts.filter(Boolean).join('\n\n');
+  return content ? [{ role: 'system', content }] : [];
 }
 
 // Better to refuse than to quietly use the wrong model.

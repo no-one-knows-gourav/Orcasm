@@ -34,6 +34,7 @@ export function diagnose(system: SystemInfo): CheckResult[] {
   return [
     checkChip(system),
     checkMemory(system),
+    checkPressure(system),
     checkMacos(system),
     checkNode(system),
     checkPython(system),
@@ -58,6 +59,16 @@ function checkMemory({ memoryGB }: SystemInfo): CheckResult {
   const detail = `${memoryGB} GB`;
   if (memoryGB >= COMFORTABLE_MEMORY_GB) return { name, status: 'pass', detail };
   return { name, status: 'warn', detail, fix: 'Use small models (up to about 3B)' };
+}
+
+function checkPressure({ memoryPressure }: SystemInfo): CheckResult {
+  const name = 'Pressure';
+  if (memoryPressure === null) {
+    return { name, status: 'warn', detail: 'the memory monitor does not work' };
+  }
+  const detail = `memory pressure is ${memoryPressure}`;
+  if (memoryPressure === 'normal') return { name, status: 'pass', detail };
+  return { name, status: 'warn', detail, fix: 'Close some apps to free memory' };
 }
 
 function checkMacos({ macosVersion }: SystemInfo): CheckResult {

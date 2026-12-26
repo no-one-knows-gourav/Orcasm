@@ -8,6 +8,7 @@ import { FakeEngine } from '../dist/engines/fake-engine.js';
 import { MlxEngine } from '../dist/engines/mlx-engine.js';
 import { runGraph } from '../dist/runtime/run-graph.js';
 import { Scheduler } from '../dist/scheduler/scheduler.js';
+import { watchMemoryPressure } from '../dist/system/memory-monitor.js';
 
 const model = 'mlx-community/Qwen2.5-Coder-1.5B-Instruct-4bit';
 const resources = new MemoryBudget({ maxContextTokens: 8192, softCapMB: 512 });
@@ -37,8 +38,15 @@ if (!args.includes('--fake')) {
   await engine.start();
 }
 
+const scheduler = new Scheduler(engine);
+const monitor = watchMemoryPressure({
+  onLevel: (level) => scheduler.setMemoryPressure(level),
+  onError: (error) => console.error(error.message),
+});
+onShutdown(() => monitor.close());
+
 const { reason } = await runGraph(team, {
-  scheduler: new Scheduler(engine),
+  scheduler,
   prompt,
   maxTokensPerTurn: 400,
   onEvent(event) {

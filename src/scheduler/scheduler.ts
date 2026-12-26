@@ -1,16 +1,24 @@
-import type { Engine, GenerationEvent, GenerationRequest } from '../engines/engine.js';
+import type {
+  Engine,
+  Generation,
+  GenerationEvent,
+  GenerationRequest,
+} from '../engines/engine.js';
+import type { MemoryPressure } from '../system/memory-monitor.js';
 import { PRIORITIES, type Priority } from './priority.js';
 
 /**
  * - `QUEUED`: waiting for its first turn. Uses no model memory.
  * - `RUNNING`: producing tokens.
  * - `SUSPENDED`: paused partway. Its context stays in memory.
+ * - `EVICTED`: paused, with its context saved to disk to free memory.
  * - `DONE`, `CANCELLED`, `FAILED`: finished.
  */
 export type TaskState =
   | 'QUEUED'
   | 'RUNNING'
   | 'SUSPENDED'
+  | 'EVICTED'
   | 'DONE'
   | 'CANCELLED'
   | 'FAILED';
@@ -18,12 +26,18 @@ export type TaskState =
 export interface TaskOptions {
   /** Default: interactive. */
   priority?: Priority;
+  /** Above this much context memory, the task is the first to be evicted. */
+  softCapMB?: number;
   onState?: (state: TaskState) => void;
 }
 
 export interface SchedulerOptions {
   /** How many tasks may hold model memory at once. */
   maxInMemory?: number;
+  /** How many equally urgent tasks may run together. Default: maxInMemory. */
+  maxBatch?: number;
+  /** How much context memory all tasks may use together. Default: no limit. */
+  maxContextMB?: number;
   /** A background task that waited this long is treated as interactive. */
   promoteAfterMs?: number;
 }
@@ -36,8 +50,17 @@ interface Task {
   /** Position in PRIORITIES. Higher is more urgent. */
   level: number;
   waitingSince: number;
-  /** Set at the first turn. From then on, the task uses model memory. */
+  /** What the caller asked for, even if the task was promoted since. */
+  isBackground: boolean;
+  softCapMB: number;
+  /** Set at the first turn. */
+  generation: Generation | null;
   events: AsyncIterator<GenerationEvent> | null;
+  inMemory: boolean;
+  /** The size of its context, in memory or on disk. */
+  contextMB: number;
+  /** False once we know that its context cannot be moved out of memory. */
+  evictable: boolean;
   /** Produced, but not yet collected by the caller. */
   buffer: GenerationEvent[];
   failure: { error: unknown } | null;
@@ -49,24 +72,47 @@ const INTERACTIVE = PRIORITIES.indexOf('interactive');
 const MAX_BUFFERED_EVENTS = 32;
 
 /**
- * Shares one engine between many tasks. One task runs at a time.
+ * Shares one engine between many tasks. Equally urgent tasks run together, as
+ * a group, if there is enough memory: each is slower than alone, but all of
+ * them finish earlier. Less urgent tasks wait, or they would slow the others.
  *
  * After every token it checks who should run next, so an urgent task takes
- * over within one token. The paused task later continues where it stopped.
+ * over within one token. Paused tasks later continue where they stopped.
+ * If too many tasks are in memory, the least urgent one is moved to disk.
+ *
+ * When the Mac runs low on memory (see setMemoryPressure), only one task runs
+ * and stays in memory. At "warn", background tasks wait until they are
+ * promoted. At "critical", they wait until the pressure is over.
  * A scheduler is itself an Engine, so it fits wherever an engine does.
  */
 export class Scheduler implements Engine {
   readonly #engine: Engine;
   readonly #maxInMemory: number;
+  readonly #maxBatch: number;
+  readonly #maxContextMB: number;
   readonly #promoteAfterMs: number;
   readonly #tasks = new Set<Task>(); // in order of arrival
-  #current: Task | null = null;
+  readonly #running = new Set<Task>();
   #looping = false;
+  #pressure: MemoryPressure = 'normal';
+  #promotionTimer: NodeJS.Timeout | undefined;
 
   constructor(engine: Engine, options: SchedulerOptions = {}) {
     this.#engine = engine;
     this.#maxInMemory = options.maxInMemory ?? 4;
+    this.#maxBatch = options.maxBatch ?? this.#maxInMemory;
+    this.#maxContextMB = options.maxContextMB ?? Infinity;
     this.#promoteAfterMs = options.promoteAfterMs ?? 30_000;
+  }
+
+  get memoryPressure(): MemoryPressure {
+    return this.#pressure;
+  }
+
+  /** Call this when macOS reports a new level. Takes effect within one token. */
+  setMemoryPressure(level: MemoryPressure): void {
+    this.#pressure = level;
+    this.#wake();
   }
 
   async *generate(
@@ -82,7 +128,13 @@ export class Scheduler implements Engine {
       state: 'QUEUED',
       level: PRIORITIES.indexOf(options.priority ?? 'interactive'),
       waitingSince: Date.now(),
+      isBackground: options.priority === 'background',
+      softCapMB: options.softCapMB ?? Infinity,
+      generation: null,
       events: null,
+      inMemory: false,
+      contextMB: 0,
+      evictable: true,
       buffer: [],
       failure: null,
       notify: () => {},
@@ -114,45 +166,130 @@ export class Scheduler implements Engine {
   #wake(): void {
     if (this.#looping) return;
     this.#looping = true;
+    clearTimeout(this.#promotionTimer);
     void this.#loop();
   }
 
   async #loop(): Promise<void> {
     while (true) {
-      const next = this.#pickNext();
-      if (this.#current && this.#current !== next) this.#pause(this.#current);
-      this.#current = next;
-      if (!next) break;
-      await this.#runOneStep(next);
+      // Cancelled tasks finish at once and free their memory.
+      const cancelled = [...this.#tasks].filter((task) => task.signal.aborted);
+      if (cancelled.length > 0) {
+        await Promise.all(cancelled.map((task) => this.#runOneStep(task)));
+        continue;
+      }
+
+      let group = this.#pickGroup(() => true);
+      const first = group[0];
+      this.#pauseAllExcept(group);
+
+      const memoryNeeded = first ? !this.#fits([first]) : this.#pressure !== 'normal';
+      if (memoryNeeded) {
+        const victim = this.#pickVictim(first);
+        if (victim) {
+          await this.#evict(victim);
+          continue; // much may have changed in the meantime, so look again
+        }
+        // Nothing can be moved, so make do with what is in memory already.
+        group = this.#pickGroup((task) => task.inMemory || this.#fits([task]));
+        this.#pauseAllExcept(group);
+      }
+      if (group.length === 0) break;
+      for (const task of group) this.#running.add(task);
+      await Promise.all(group.map((task) => this.#runOneStep(task)));
     }
     this.#looping = false;
+    this.#wakeAtNextPromotion();
   }
 
-  #pickNext(): Task | null {
+  // Under pressure, background tasks may wait although nothing is running.
+  // Then no token comes along to make us look at the clock.
+  #wakeAtNextPromotion(): void {
+    if (this.#pressure !== 'warn') return;
+    const times = [...this.#tasks]
+      .filter((task) => task.level < INTERACTIVE)
+      .map((task) => task.waitingSince + this.#promoteAfterMs - Date.now());
+    if (times.length === 0) return;
+    this.#promotionTimer = setTimeout(() => this.#wake(), Math.max(1, Math.min(...times)));
+  }
+
+  /** The most urgent task, and those that can run together with it. */
+  #pickGroup(allowed: (task: Task) => boolean): Task[] {
     this.#promoteWaitingTasks();
-    let best: Task | null = null;
-    for (const task of this.#tasks) {
-      if (this.#canRun(task) && (!best || this.#goesBefore(task, best))) best = task;
+    const [first, ...others] = [...this.#tasks]
+      .filter((task) => this.#canRun(task) && allowed(task))
+      .sort((a, b) => this.#compare(a, b));
+    if (!first) return [];
+    const group = [first];
+    for (const task of others) {
+      if (task.level !== first.level || group.length >= this.#maxBatch) break;
+      if (this.#fits([...group, task])) group.push(task);
     }
-    return best;
+    return group;
   }
 
   #canRun(task: Task): boolean {
-    if (task.signal.aborted) return true; // needs one more step to clean up
-    if (task.buffer.length >= MAX_BUFFERED_EVENTS) return false; // slow reader
-    if (task.events) return true;
-    const inMemory = [...this.#tasks].filter((t) => t.events).length;
-    return inMemory < this.#maxInMemory;
+    // A slow reader. It may continue once half of the buffer is empty: joining
+    // and leaving a group takes time, so it should not happen for every token.
+    const limit = this.#running.has(task) ? MAX_BUFFERED_EVENTS : MAX_BUFFERED_EVENTS / 2;
+    if (task.buffer.length >= limit) return false;
+    if (this.#pressure === 'warn') return task.level >= INTERACTIVE;
+    if (this.#pressure === 'critical') return !task.isBackground;
+    return true;
   }
 
-  #goesBefore(a: Task, b: Task): boolean {
-    // Cancelled tasks finish at once and free their memory.
-    if (a.signal.aborted !== b.signal.aborted) return a.signal.aborted;
-    if (a.level !== b.level) return a.level > b.level;
-    // Equals do not interrupt each other. Switching back and forth would only
-    // make all of them finish late.
-    if (a === this.#current || b === this.#current) return a === this.#current;
-    return a.waitingSince < b.waitingSince;
+  /** Could this group run now, without moving anything out of memory? */
+  #fits(group: Task[]): boolean {
+    const others = [...this.#tasks].filter((t) => t.inMemory && !group.includes(t));
+    const count = group.length + others.length;
+    if (count === 1) return true; // there is nothing better to do
+    if (this.#pressure !== 'normal') return false;
+    // In a group, every context takes as much memory as the largest one.
+    const largestMB = Math.max(...group.map((task) => task.contextMB));
+    const totalMB = others.reduce((sum, t) => sum + t.contextMB, largestMB * group.length);
+    return count <= this.#maxInMemory && totalMB <= this.#maxContextMB;
+  }
+
+  /**
+   * Prefers tasks above their soft cap, then the least urgent, then the one
+   * that has been paused for the longest time.
+   */
+  #pickVictim(next: Task | undefined): Task | null {
+    const candidates = [...this.#tasks].filter(
+      (task) => task.inMemory && task.evictable && task !== next,
+    );
+    const aboveCap = (task: Task) => Number(task.contextMB > task.softCapMB);
+    candidates.sort(
+      (a, b) =>
+        aboveCap(b) - aboveCap(a) ||
+        a.level - b.level ||
+        a.waitingSince - b.waitingSince,
+    );
+    return candidates[0] ?? null;
+  }
+
+  async #evict(task: Task): Promise<void> {
+    try {
+      task.evictable = (await task.generation?.evict?.()) ?? false;
+    } catch {
+      task.evictable = false; // its next step will report what is wrong
+    }
+    if (!task.evictable) return;
+    task.inMemory = false;
+    this.#setState(task, 'EVICTED');
+  }
+
+  /** Sorts tasks: whoever should run first comes first. */
+  #compare(a: Task, b: Task): number {
+    return (
+      b.level - a.level ||
+      // Equals do not interrupt each other. Switching back and forth would only
+      // make all of them finish late.
+      Number(this.#running.has(b)) - Number(this.#running.has(a)) ||
+      // Prefer what is loaded already over loading something else.
+      Number(b.inMemory) - Number(a.inMemory) ||
+      a.waitingSince - b.waitingSince
+    );
   }
 
   // Without this, a steady stream of urgent work could make a background task
@@ -161,22 +298,25 @@ export class Scheduler implements Engine {
   #promoteWaitingTasks(): void {
     const now = Date.now();
     for (const task of this.#tasks) {
-      const waited = task === this.#current ? 0 : now - task.waitingSince;
+      const waited = this.#running.has(task) ? 0 : now - task.waitingSince;
       if (task.level < INTERACTIVE && waited >= this.#promoteAfterMs) {
         task.level = INTERACTIVE;
       }
     }
   }
 
-  #pause(task: Task): void {
-    if (!this.#tasks.has(task)) return; // it has finished
-    task.waitingSince = Date.now();
-    this.#setState(task, 'SUSPENDED');
+  #pauseAllExcept(group: Task[]): void {
+    for (const task of this.#running) {
+      if (group.includes(task)) continue;
+      this.#running.delete(task);
+      task.waitingSince = Date.now();
+      this.#setState(task, 'SUSPENDED');
+    }
   }
 
   async #runOneStep(task: Task): Promise<void> {
     try {
-      if (!task.events && task.signal.aborted) {
+      if (!task.generation && task.signal.aborted) {
         // Cancelled before its first turn, so the engine never hears of it.
         this.#finish(task, 'CANCELLED');
         task.buffer.push({
@@ -187,14 +327,19 @@ export class Scheduler implements Engine {
         });
         return;
       }
-      task.events ??= this.#engine
-        .generate(task.request, task.signal)
-        [Symbol.asyncIterator]();
-      this.#setState(task, 'RUNNING');
+      task.generation ??= this.#engine.generate(task.request, task.signal);
+      task.events ??= task.generation[Symbol.asyncIterator]();
+      if (!task.signal.aborted) {
+        task.inMemory = true; // the engine loads an evicted context by itself
+        this.#setState(task, 'RUNNING');
+      }
 
       const { value: event, done } = await task.events.next();
       if (done) throw new Error('The engine stopped without a "done" event');
-      if (event.type === 'done') {
+      if (event.type === 'token') {
+        task.contextMB = event.contextMB ?? 0;
+        if (event.text === '') return; // nothing to tell the caller
+      } else {
         await task.events.return?.(); // lets the engine clean up
         this.#finish(task, event.reason === 'cancelled' ? 'CANCELLED' : 'DONE');
       }
@@ -209,6 +354,7 @@ export class Scheduler implements Engine {
 
   #finish(task: Task, state: TaskState): void {
     this.#tasks.delete(task);
+    this.#running.delete(task);
     this.#setState(task, state);
   }
 

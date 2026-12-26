@@ -16,12 +16,21 @@ const lines = createInterface({ input: process.stdin });
 lines.on('close', () => process.exit(0));
 lines.on('line', (line) => {
   const message = JSON.parse(line);
+  if (message.type === 'next') message.ids.forEach(next);
+  else handle(message);
+});
+
+function handle(message) {
   const { id } = message;
   if (message.type === 'cancel') return void cancelled.add(id);
   if (message.type === 'start') {
     generations.set(id, { command: message.messages.at(-1).content, count: 0 });
     return;
   }
+  if (message.type === 'evict') send({ type: 'evicted', id, succeeded: true });
+}
+
+function next(id) {
   const generation = generations.get(id);
   const { command } = generation;
   const finish = (reply) => {
@@ -49,4 +58,4 @@ lines.on('line', (line) => {
   } else {
     setTimeout(() => send({ type: 'token', id, text: `${command}${generation.count++} ` }), 2);
   }
-});
+}

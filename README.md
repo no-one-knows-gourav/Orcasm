@@ -28,8 +28,33 @@ export const team = defineGraph('my-team', (g) => {
 ```
 
 Graphs are checked when they are defined. Running them is not part of the public
-API yet; `node examples/run-team.js` shows it working. Agents only exchange text
-for now: they cannot use files, and capabilities are not enforced yet.
+API yet, but the examples show it working:
+
+| Example | Shows |
+|---|---|
+| `node examples/run-team.js` | agents that pass text to each other |
+| `node examples/fix-bug.js` | agents that fix a file, a review by you, then the tests |
+| `node examples/batch.js` | four agents, one by one and all together |
+
+### What agents may do
+
+An agent can use only what its `capabilities` list. macOS enforces this with a
+sandbox (`sandbox-exec`), so it also holds for links and for programs that an agent
+starts. `.git` folders are never writable.
+
+- Changes are saved **before** a `HumanGateNode` asks you, and saying no does not
+  undo them. Use a project that is under version control.
+- The command of a `HumanGateNode` runs **without** a sandbox once you approve it.
+  It may run code that an agent wrote, so read the changes first.
+- The review does not list files changed by commands of agents with `allowExec`.
+- Small models make mistakes, and may say that they fixed something when they did not.
+
+### Several agents at once
+
+Equally urgent agents produce their tokens together. On an M3 with a 1.5B model, four
+agents finished about 2.8 times sooner than one by one, while each of them wrote more
+slowly than alone. Answers can differ slightly from those of an agent that runs alone,
+because the calculations are rounded differently.
 
 ## Use it with OpenAI-compatible tools
 
@@ -58,6 +83,7 @@ Orcasm never downloads models by itself. To get one:
 ## Development
 
 ```bash
+xcode-select --install   # Swift compiler, if you do not have it yet
 npm install      # install development tools
 npm run build    # compile src/ to dist/
 npm test         # build, then run the tests

@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { AgentNode, defineGraph, HumanGateNode, MemoryBudget } from 'orcasm';
 import { runGraph } from '../dist/runtime/run-graph.js';
@@ -143,4 +146,118 @@ test('graphs that cannot run yet are refused', async () => {
     /same model/,
   );
   await assert.rejects(run(defineGraph('g', (g) => g.add(ane))).result, /not supported yet/);
+});
+
+/** Gives prepared answers, one after the other. */
+class ScriptedEngine extends NamingEngine {
+  constructor(answers) {
+    super();
+    this.answers = answers;
+  }
+  async *generate(request) {
+    this.requests.push(structuredClone(request));
+    yield { type: 'token', text: this.answers.shift() ?? 'nothing left to say' };
+    yield { type: 'done', reason: 'stop', promptTokens: 1, completionTokens: 1 };
+  }
+}
+
+function project(t) {
+  const folder = mkdtempSync(join(tmpdir(), 'orcasm-'));
+  t.after(() => rmSync(folder, { recursive: true }));
+  writeFileSync(join(folder, 'a.txt'), 'old\n');
+  return folder;
+}
+const editor = agent('editor', { capabilities: { fsRead: ['.'], fsWrite: ['.'] } });
+
+test('an agent works on files, sees the results, and a person reviews', async (t) => {
+  const folder = project(t);
+  const check = new HumanGateNode('check', { message: 'OK?', command: 'cat a.txt; exit 3' });
+  const graph = defineGraph('g', (g) => {
+    g.connect(editor).to(check).via('HUMAN_CHECKPOINT');
+    g.connect(check).to(b).via('EXEC_STDOUT_PIPE');
+  });
+  const engine = new ScriptedEngine([
+    '<read path="a.txt"/>',
+    '<write path="a.txt">\nfirst\n</write>',
+    '<write path="a.txt">\nsecond\n</write><read path="/etc/passwd"/>',
+    'Finished.',
+    'It failed.',
+  ]);
+  let reviewed;
+  const { result, events } = run(graph, {
+    folder,
+    scheduler: new Scheduler(engine),
+    onGate: async (_gate, text, changes) => {
+      reviewed = { text, changes };
+      return text;
+    },
+  });
+  const { turns } = await result;
+
+  assert.match(engine.requests[0].messages[0].content, /^editor\n\nYou work on real files/);
+  assert.equal(engine.requests[1].messages.at(-1).content, 'Result of read "a.txt":\nold\n');
+  assert.match(engine.requests[3].messages.at(-1).content, /ERROR of read "\/etc\/passwd"/);
+  assert.deepEqual(reviewed, {
+    text: 'Finished.',
+    changes: [{ path: 'a.txt', before: 'old\n', after: 'second\n' }],
+  });
+  assert.match(turns[1].text, /exit code 3\.\n\nOutput:\nsecond/);
+  assert.deepEqual(
+    events.filter((e) => e.type === 'action').map((e) => `${e.node} ${e.action} ${e.ok}`),
+    ['editor read true', 'editor write true', 'editor write true', 'editor read false', 'check run false'],
+  );
+});
+
+test('a rejected gate does not run its command', async (t) => {
+  const folder = project(t);
+  const check = new HumanGateNode('check', { message: 'OK?', command: 'echo ran > a.txt' });
+  const graph = defineGraph('g', (g) => g.connect(a).to(check).via('HUMAN_CHECKPOINT'));
+  await run(graph, { folder, onGate: async () => null }).result;
+  assert.equal(readFileSync(join(folder, 'a.txt'), 'utf8'), 'old\n');
+});
+
+test('tags of an agent without permissions are only text', async () => {
+  const answer = '<read path="a.txt"/>';
+  const engine = new ScriptedEngine([answer]);
+  const graph = defineGraph('g', (g) => g.add(a));
+  const { turns } = await run(graph, { scheduler: new Scheduler(engine) }).result;
+  assert.deepEqual(turns, [{ node: 'a', text: answer }]);
+});
+
+test('an agent that never finishes is stopped', async (t) => {
+  const engine = new ScriptedEngine(Array(50).fill('<list path="."/>'));
+  const graph = defineGraph('g', (g) => g.add(editor));
+  const options = { folder: project(t), scheduler: new Scheduler(engine), maxStepsPerTurn: 3 };
+  await run(graph, options).result;
+  assert.equal(engine.requests.length, 4);
+});
+
+test('writing blindly becomes reading first', async (t) => {
+  const folder = project(t);
+  const blind = '<write path="a.txt">\nblind\n</write>';
+  const engine = new ScriptedEngine([blind, '<write path="a.txt">\nold and new\n</write>', 'Done']);
+  await run(defineGraph('g', (g) => g.add(editor)), { folder, scheduler: new Scheduler(engine) })
+    .result;
+  assert.deepEqual(engine.requests[1].messages.slice(-2), [
+    { role: 'assistant', content: '<read path="a.txt"/>' },
+    { role: 'user', content: 'Result of read "a.txt":\nold\n' },
+  ]);
+  assert.equal(readFileSync(join(folder, 'a.txt'), 'utf8'), 'old and new\n');
+});
+
+test('files mentioned in the task are read first, if that is allowed', async (t) => {
+  const folder = project(t);
+  mkdirSync(join(folder, 'src'));
+  writeFileSync(join(folder, 'src/b.js'), 'code\n');
+  const reader = agent('reader', { capabilities: { fsRead: ['./src'] } });
+  const engine = new ScriptedEngine(['Done']);
+  await run(defineGraph('g', (g) => g.add(reader)), {
+    folder,
+    prompt: 'Fix src/b.js, then ./src/b.js. See a.txt, /etc/passwd and missing.js.',
+    scheduler: new Scheduler(engine),
+  }).result;
+  assert.deepEqual(engine.requests[0].messages.slice(2), [
+    { role: 'assistant', content: '<read path="src/b.js"/>' },
+    { role: 'user', content: 'Result of read "src/b.js":\ncode\n' },
+  ]);
 });

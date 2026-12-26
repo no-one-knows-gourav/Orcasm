@@ -1,11 +1,15 @@
+import { totalmem } from 'node:os';
 import { parseArgs } from 'node:util';
 import { MlxEngine } from '../engines/mlx-engine.js';
 import { startOpenAIServer } from '../http/openai-server.js';
 import { Scheduler } from '../scheduler/scheduler.js';
+import { watchMemoryPressure } from '../system/memory-monitor.js';
 import { onShutdown } from './shutdown.js';
 
 const DEFAULT_MODEL = 'mlx-community/Qwen2.5-Coder-1.5B-Instruct-4bit';
 const DEFAULT_PORT = '8080';
+// Leave most of the memory to the model itself and to other apps.
+const CONTEXT_SHARE_OF_MEMORY = 1 / 4;
 
 /** Loads a model and serves it until the program is stopped. */
 export async function serve(args: string[]): Promise<void> {
@@ -27,8 +31,20 @@ export async function serve(args: string[]): Promise<void> {
   console.log(`Loading ${values.model} ...`);
   await engine.start();
 
+  const scheduler = new Scheduler(engine, {
+    maxContextMB: (totalmem() / 1e6) * CONTEXT_SHARE_OF_MEMORY,
+  });
+  const monitor = watchMemoryPressure({
+    onLevel(level) {
+      if (level !== scheduler.memoryPressure) console.log(`Memory pressure: ${level}`);
+      scheduler.setMemoryPressure(level);
+    },
+    onError: (error) => console.error(error.message),
+  });
+  onShutdown(() => monitor.close());
+
   const server = await startOpenAIServer({
-    engine: new Scheduler(engine),
+    engine: scheduler,
     modelId: values.model,
     port,
     onError: (error) => console.error('Request failed:', error),

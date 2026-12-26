@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { encodeMessage, readMessages, type Message } from '../transport/ndjson.js';
 import {
   InvalidRequestError,
+  type Generation,
   type GenerationEvent,
   type GenerationRequest,
 } from './engine.js';
@@ -24,6 +25,8 @@ export class WorkerProcess {
   readonly #exited: Promise<void>;
   // Who is waiting for a reply, by generation id.
   readonly #waiting = new Map<number, PromiseWithResolvers<Message>>();
+  // Generations that want their next token, until the message is sent.
+  #wantNext: number[] = [];
   #errorOutput = '';
   #lastId = STARTUP_ID;
 
@@ -48,11 +51,18 @@ export class WorkerProcess {
   }
 
   /** Several generations may be open. Each works only when asked for more. */
-  async *generate(
+  generate(request: GenerationRequest, signal: AbortSignal): Generation {
+    const id = ++this.#lastId;
+    return Object.assign(this.#events(id, request, signal), {
+      evict: () => this.#evict(id),
+    });
+  }
+
+  async *#events(
+    id: number,
     request: GenerationRequest,
     signal: AbortSignal,
   ): AsyncGenerator<GenerationEvent> {
-    const id = ++this.#lastId;
     const cancel = () => this.#send({ type: 'cancel', id });
 
     this.#send({ type: 'start', id, ...request });
@@ -62,7 +72,7 @@ export class WorkerProcess {
     let finished = false;
     try {
       while (!finished) {
-        const reply = await this.#askForNext(id);
+        const reply = await this.#next(id);
         finished = reply.type !== 'token';
         yield toEvent(reply);
       }
@@ -71,7 +81,7 @@ export class WorkerProcess {
       // The caller left early, so let the worker free the memory.
       if (!finished && this.usable) {
         cancel();
-        await this.#askForNext(id).catch(() => {});
+        await this.#next(id).catch(() => {});
       }
     }
   }
@@ -91,10 +101,25 @@ export class WorkerProcess {
     throw new Error(String(message.message));
   }
 
-  #askForNext(id: number): Promise<Message> {
+  async #evict(id: number): Promise<boolean> {
     const reply = this.#replyTo(id);
-    this.#send({ type: 'next', id });
-    return reply;
+    this.#send({ type: 'evict', id });
+    return (await reply).succeeded === true;
+  }
+
+  /**
+   * Whoever asks at the same time goes into one message, and the worker then
+   * computes their tokens together. That is much faster than one by one.
+   */
+  #next(id: number): Promise<Message> {
+    if (this.#wantNext.length === 0) {
+      setImmediate(() => {
+        this.#send({ type: 'next', ids: this.#wantNext });
+        this.#wantNext = [];
+      });
+    }
+    this.#wantNext.push(id);
+    return this.#replyTo(id);
   }
 
   #replyTo(id: number): Promise<Message> {

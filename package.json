@@ -25,11 +25,12 @@
   },
   "files": [
     "dist",
+    "native/build",
     "python"
   ],
   "scripts": {
     "clean": "rm -rf dist",
-    "build": "npm run clean && tsc",
+    "build": "npm run clean && tsc && node scripts/build-native.js",
     "prepack": "npm run build",
     "test": "npm run build && node --test \"test/*.test.js\""
   },

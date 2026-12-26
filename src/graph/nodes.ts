@@ -6,7 +6,10 @@ const ENGINES = ['metal-gpu', 'ane-coreml', 'cpu-efficiency'] as const;
 /** Which part of the chip an agent runs on. */
 export type EngineTarget = (typeof ENGINES)[number];
 
-/** What an agent may touch. Anything left out is denied. */
+/**
+ * What an agent may touch. Anything left out is denied, and macOS enforces it.
+ * Relative paths belong to the project folder. `.git` can never be changed.
+ */
 export interface Capabilities {
   /** Files and folders it may read. Folders include everything inside. */
   fsRead?: readonly string[];
@@ -14,7 +17,7 @@ export interface Capabilities {
   fsWrite?: readonly string[];
   /** May it start other programs? */
   allowExec?: boolean;
-  /** May it use the network? */
+  /** May the programs it starts use the network? */
   allowNetwork?: boolean;
 }
 
@@ -70,7 +73,7 @@ export class AgentNode {
 export interface HumanGateConfig {
   /** What the person is asked to check. */
   message: string;
-  /** A shell command to run once the person approves. */
+  /** A shell command to run once the person approves, without a sandbox. */
   command?: string;
 }
 

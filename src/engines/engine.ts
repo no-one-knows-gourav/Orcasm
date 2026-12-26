@@ -15,7 +15,13 @@ export type GenerationRequest = {
 };
 
 export type GenerationEvent =
-  | { type: 'token'; text: string }
+  | {
+      type: 'token';
+      /** May be empty, for example while a long prompt is being read. */
+      text: string;
+      /** Memory that this conversation uses now, if the engine knows. */
+      contextMB?: number;
+    }
   | {
       type: 'done';
       /** "length" means that maxTokens or the model's own limit was reached. */
@@ -23,6 +29,17 @@ export type GenerationEvent =
       promptTokens: number;
       completionTokens: number;
     };
+
+/** An answer in progress. */
+export type Generation = AsyncIterable<GenerationEvent> & {
+  /**
+   * Moves the context of a paused generation out of memory. Asking for the
+   * next event brings it back. Do not call this while waiting for an event.
+   * Resolves to false if the context had to stay in memory. Engines that
+   * cannot do this leave the method out.
+   */
+  evict?(): Promise<boolean>;
+};
 
 /** Something that can generate text. */
 export interface Engine {
@@ -32,12 +49,10 @@ export interface Engine {
    * yields "done". Failures are thrown.
    *
    * Work happens only while the caller waits for the next event. Not asking
-   * for one pauses the generation, and others can run in the meantime.
+   * for one pauses the generation, and others can run in the meantime. Asking
+   * several generations at the same time can be faster than one by one.
    */
-  generate(
-    request: GenerationRequest,
-    signal: AbortSignal,
-  ): AsyncIterable<GenerationEvent>;
+  generate(request: GenerationRequest, signal: AbortSignal): Generation;
 }
 
 /** The caller asked for something impossible. Retrying will not help. */

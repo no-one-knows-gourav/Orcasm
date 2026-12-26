@@ -1,7 +1,7 @@
 export interface MemoryBudgetConfig {
   /** The most text the agent can keep in mind, counted in tokens. */
   maxContextTokens: number;
-  /** Above this much context memory, the agent is first in line to shrink. */
+  /** Above this much context memory, the agent is the first to be moved to disk. */
   softCapMB: number;
 }
 

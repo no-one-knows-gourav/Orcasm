@@ -1,6 +1,11 @@
 import { fileURLToPath } from 'node:url';
-import { findPython } from '../system/paths.js';
-import type { Engine, GenerationEvent, GenerationRequest } from './engine.js';
+import { CONTEXTS_FOLDER, findPython } from '../system/paths.js';
+import type {
+  Engine,
+  Generation,
+  GenerationEvent,
+  GenerationRequest,
+} from './engine.js';
 import { WorkerProcess } from './worker-process.js';
 
 const WORKER_SCRIPT = fileURLToPath(
@@ -10,6 +15,8 @@ const WORKER_SCRIPT = fileURLToPath(
 export interface MlxEngineOptions {
   /** A Hugging Face model name or a local folder. Must be downloaded already. */
   model: string;
+  /** Where evicted contexts are saved. */
+  contextsFolder?: string;
   /** Program and arguments that start the worker. Replaced in tests. */
   command?: [string, ...string[]];
 }
@@ -18,16 +25,17 @@ export interface MlxEngineOptions {
  * Runs a real model in a separate Python process.
  *
  * If the process crashes, the open requests fail and the next one starts a new
- * process. Requests made at the same time take turns, token by token. Put a
- * Scheduler in front to decide who goes first.
+ * process. Generations that are asked for an event at the same time produce
+ * their tokens together. Put a Scheduler in front to decide who runs.
  */
 export class MlxEngine implements Engine {
   readonly #command: [string, ...string[]];
   #worker: WorkerProcess | null = null;
   #closed = false;
 
-  constructor({ model, command }: MlxEngineOptions) {
-    this.#command = command ?? [findPython(), WORKER_SCRIPT, model];
+  constructor(options: MlxEngineOptions) {
+    const { model, command, contextsFolder = CONTEXTS_FOLDER } = options;
+    this.#command = command ?? [findPython(), WORKER_SCRIPT, model, contextsFolder];
   }
 
   /** Loads the model now, so that problems show up before the first request. */
@@ -35,12 +43,17 @@ export class MlxEngine implements Engine {
     await this.#readyWorker();
   }
 
-  async *generate(
-    request: GenerationRequest,
-    signal: AbortSignal,
-  ): AsyncGenerator<GenerationEvent> {
-    const worker = await this.#readyWorker();
-    yield* worker.generate(request, signal);
+  generate(request: GenerationRequest, signal: AbortSignal): Generation {
+    const readyWorker = () => this.#readyWorker();
+    let generation: Generation | null = null; // set once the worker is ready
+
+    async function* events(): AsyncGenerator<GenerationEvent> {
+      const worker = await readyWorker();
+      generation = worker.generate(request, signal);
+      yield* generation;
+    }
+    const evict = async () => (await generation?.evict?.()) ?? false;
+    return Object.assign(events(), { evict });
   }
 
   async close(): Promise<void> {

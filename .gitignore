@@ -1,0 +1,12 @@
+# Generated: rebuilt with `npm install` / `npm run build`
+node_modules/
+dist/
+*.tgz
+
+# Machine-specific
+.idea/
+.DS_Store
+
+# Secrets
+.env
+.env.*

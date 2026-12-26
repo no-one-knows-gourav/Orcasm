@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    // Where source lives, and where compiled output goes
+    "rootDir": "./src",
+    "outDir": "./dist",
+
+    // Produce modern JavaScript that Node 22 runs directly
+    "target": "es2023",
+    "lib": ["es2023"],
+    "module": "nodenext",
+    "types": ["node"],
+
+    // Also write .d.ts files, so users get types and autocomplete
+    "declaration": true,
+
+    // Catch as many mistakes as possible at build time
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "verbatimModuleSyntax": true
+  },
+  "include": ["src"]
+}

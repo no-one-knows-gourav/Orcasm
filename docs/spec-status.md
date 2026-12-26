@@ -22,15 +22,18 @@ goal, which is much larger than this first version.
 | Recording and stepping through a run, private by default | As specified |
 | `os` and `cpu` limits, no runtime dependencies | As specified |
 
-Not in the spec, but built: `orcasm serve` (an OpenAI-compatible API) and agents that
-compute together in one batch.
+`orcasm setup` installs an isolated Python, the packages and a model.
+
+Not in the spec, but built: `orcasm serve` (an OpenAI-compatible API), agents that compute
+together in one batch, chats with a history, tools of macOS and your own, and agents that
+take in images, recordings and videos.
 
 ## Partly built
 
 | Spec | Missing |
 |---|---|
 | `doctor` | Full Disk Access and Accessibility, which nothing in Orcasm uses |
-| Isolated Python setup | `doctor` prints the commands, but does not run them |
+| `orcasm init` | Creates one of four small programs, or a practice project. It does not set up a whole project |
 | Visualizer | Permissions are shown for each agent, not on each cable; no badge for "no network" |
 | Replay | Shows a recorded run. It cannot feed the inputs into a new run |
 | UI components | No syntax highlighting in the conversation. The chip monitor shows what the team uses, not the load of the whole chip |
@@ -44,10 +47,10 @@ compute together in one batch.
 | 4-bit contexts for paused agents | |
 | One shared copy of equal instructions | |
 | Darwin QoS classes | |
-| `orcasm init` | |
+| Live microphone, camera and screen | Agents open files. macOS asks the user for the rest |
 | `orcasm package` (Tauri apps) | |
 | Finding and downloading models, choosing one by hardware (`tier:`) | `hf download` does the download |
 | `PersonalContext` (indexing personal files) | Needs an embedding model |
 | `KnowledgeGraph` component | Needs `PersonalContext` |
 | Keychain, isolated browser profiles | |
-| Shared memory for images and audio | Only text is supported |
+| Shared memory for images and audio | Images travel as text (base64) between the processes |

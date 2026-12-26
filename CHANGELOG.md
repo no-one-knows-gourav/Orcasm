@@ -10,6 +10,13 @@ First version.
 - Agents on the Neural Engine, at the same time as others on the GPU
 - Several models in one team
 - `SiliconRuntime`: run a team from your own program
+- `runtime.chat()`: single-turn and multi-turn chats with an agent or a team, streaming, and a
+  `ChatHistory` that can be saved
+- `modalities`: agents that take in images, recordings and videos, without other permissions
+- `defineTool` for your own tools, and `apple` with tools that use macOS
+- `orcasm setup`: installs everything besides Node.js with one command, also Python and a
+  model
+- `orcasm init`: small programs to start from
 - `orcasm/ui`: the scene, approval card, conversation, chip monitor and permission table as
   Web Components for your own app
 - `orcasm doctor`: checks whether this Mac is ready, and whether a team can run on it

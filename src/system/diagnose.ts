@@ -1,5 +1,4 @@
 import type { SystemInfo } from './inspect.js';
-import { VENV_FOLDER } from './paths.js';
 
 /** "fail" blocks Orcasm from working. "warn" is worth knowing about. */
 export type CheckStatus = 'pass' | 'warn' | 'fail';
@@ -14,12 +13,14 @@ export interface CheckResult {
 
 const MIN_NODE = '22.0';
 const MIN_MACOS = '15.0'; // oldest macOS that MLX 0.33 is built for
-const MIN_PYTHON = '3.11'; // oldest Python that MLX 0.33 supports
+export const MIN_PYTHON = '3.11'; // oldest Python that MLX 0.33 supports
 const COMFORTABLE_MEMORY_GB = 16;
 const COMFORTABLE_DISK_GB = 5;
-const PIP = `${VENV_FOLDER}/bin/pip`;
+const SETUP = 'Run: npx orcasm setup';
 
-export const INSTALL_COREMLTOOLS = `Run: ${PIP} install coremltools`;
+export const INSTALL_COREMLTOOLS = `${SETUP} --neural-engine`;
+
+export const INSTALL_MEDIA = `${SETUP} --media`;
 
 /** Compares versions number by number, so that 3.9 is older than 3.10. */
 export function isAtLeast(version: string, minimum: string): boolean {
@@ -45,11 +46,17 @@ export function diagnose(system: SystemInfo): CheckResult[] {
     checkMlx(system),
     checkGpu(system),
     checkNeuralEngine(system),
+    checkMedia(system),
     checkSandbox(system),
     checkFolder(system),
     checkDisk(system),
     checkModels(system),
   ];
+}
+
+/** The part that no installation can change. */
+export function diagnoseMac(system: SystemInfo): CheckResult[] {
+  return [checkChip(system), checkMacos(system), checkNode(system)];
 }
 
 function checkChip({ appleSilicon, chip }: SystemInfo): CheckResult {
@@ -112,7 +119,7 @@ function checkNode({ nodeVersion }: SystemInfo): CheckResult {
 
 function checkPython({ python }: SystemInfo): CheckResult {
   const name = 'Python';
-  const fix = `Install an arm64 build of Python ${MIN_PYTHON} or newer`;
+  const fix = `${SETUP}. It brings its own Python`;
   if (python === null) {
     return { name, status: 'fail', detail: 'no working python3 found', fix };
   }
@@ -135,7 +142,7 @@ function checkMlx({ python }: SystemInfo): CheckResult {
       name,
       status: 'fail',
       detail: 'not installed for the Python above',
-      fix: `Run: python3 -m venv ${VENV_FOLDER} && ${PIP} install mlx-lm`,
+      fix: SETUP,
     };
   }
   return { name, status: 'pass', detail: python.mlxLmVersion };
@@ -149,7 +156,7 @@ function checkGpu({ python }: SystemInfo): CheckResult {
     name,
     status: 'fail',
     detail: 'MLX cannot use it',
-    fix: `Run: ${PIP} install --upgrade mlx mlx-lm`,
+    fix: `${SETUP}, to install MLX again. In a virtual machine there may be no GPU`,
   };
 }
 
@@ -163,6 +170,17 @@ function checkNeuralEngine({ python }: SystemInfo): CheckResult {
     status: 'warn',
     detail: 'not set up. Only agents with the engine "ane-coreml" need it',
     fix: python?.mlxLmVersion ? INSTALL_COREMLTOOLS : undefined,
+  };
+}
+
+function checkMedia({ python }: SystemInfo): CheckResult {
+  const name = 'Media';
+  if (python?.mlxVlmVersion) return { name, status: 'pass', detail: `mlx-vlm ${python.mlxVlmVersion}` };
+  return {
+    name,
+    status: 'warn',
+    detail: 'not set up. Only agents with "modalities" need it, for images, recordings and videos',
+    fix: python?.mlxLmVersion ? INSTALL_MEDIA : undefined,
   };
 }
 
@@ -203,11 +221,11 @@ function checkModels({ models }: SystemInfo): CheckResult {
       name,
       status: 'warn',
       detail: 'none are downloaded',
-      fix: `Run: ${VENV_FOLDER}/bin/hf download mlx-community/Qwen2.5-Coder-1.5B-Instruct-4bit`,
+      fix: SETUP,
     };
   }
-  const lines = models.map(({ name: model, target, sizeMB }) => {
-    const part = target === 'ane-coreml' ? 'Neural Engine' : 'GPU';
+  const lines = models.map(({ name: model, target, sizeMB, seesImages }) => {
+    const part = target === 'ane-coreml' ? 'Neural Engine' : seesImages ? 'GPU, sees images' : 'GPU';
     return `${model} (${part}, ${(sizeMB / 1000).toFixed(1)} GB)`;
   });
   return { name, status: 'pass', detail: lines.join('\n') };

@@ -18,6 +18,7 @@ const healthy = {
     architecture: 'arm64',
     mlxLmVersion: '1.0.0',
     coremltoolsVersion: '9.0',
+    mlxVlmVersion: '0.8',
     gpuWorks: true,
   },
   sandboxWorks: true,
@@ -111,8 +112,8 @@ test('a team is checked for its models, engines and memory', () => {
     ['c', 'fail'],
     ['Team memory', 'pass'],
   ]);
-  assert.match(results[0].detail, /hf download no\/such-model/);
-  assert.match(results[2].detail, /coremltools/);
+  assert.match(results[0].detail, /orcasm setup --model no\/such-model/);
+  assert.match(results[2].detail, /orcasm setup --neural-engine/);
   const large = defineGraph('team', (g) => g.add(agent('a', 'metal-gpu', 'm', 100_000_000)));
   assert.equal(diagnoseTeam(large, { ...healthy, memoryGB: 8 }).at(-1).status, 'pass', 'contexts move to disk');
 });

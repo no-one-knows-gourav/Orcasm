@@ -1,8 +1,10 @@
 import { statSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import type { Capabilities } from '../graph/nodes.js';
+import { describeMedia, modalityOf, type Modality, type OpenedMedia } from '../media/media.js';
 import { runSandboxed, type Access } from '../security/sandbox.js';
 import type { ProcessResult } from '../system/run-process.js';
+import type { Tool } from './tool.js';
 
 /** Something that an agent asks us to do, by writing a tag in its answer. */
 export type Action =
@@ -10,6 +12,8 @@ export type Action =
   | { type: 'write'; target: string; content: string }
   | { type: 'edit'; target: string; oldText: string; newText: string }
   | { type: 'run'; target: string } // the target is a shell command
+  | { type: 'open'; target: string } // a media file
+  | { type: 'tool'; target: string; input: string } // the target is its name
   | { type: 'unfinished'; target: string };
 
 export interface ActionResult {
@@ -17,6 +21,10 @@ export interface ActionResult {
   /** Told to the agent. */
   text: string;
   change?: FileChange;
+  /** Told to the agent as well, but not part of the result. */
+  note?: string;
+  /** An opened file, for the model to look at. `text` describes it. */
+  media?: OpenedMedia;
 }
 
 export interface FileChange {
@@ -28,15 +36,31 @@ export interface FileChange {
 
 export interface ActionContext {
   folder: string;
+  /** The name of the agent. */
+  agent: string;
   capabilities: Required<Capabilities>;
+  modalities: readonly Modality[];
+  tools: readonly Tool[];
+  /** Opens a media file in the project folder. */
+  openMedia: (target: string) => Promise<OpenedMedia>;
   /** See SandboxOptions. */
   access?: Access;
   signal: AbortSignal;
   /** The longest file or output that the agent can take in. Default: 64 KB. */
   maxOutputBytes?: number;
+  /** What was done with tools in this turn, so that nothing happens twice. */
+  toolsUsed: Set<string>;
   /** Full paths of the files whose content the agent has seen. We add to it. */
   seenFiles: Set<string>;
 }
+
+const PLACEHOLDER = '...';
+
+const OPENING: Record<Modality, { purpose: string; example: string }> = {
+  image: { purpose: 'To see an image', example: 'folder/photo.jpg' },
+  audio: { purpose: 'To get what is said in a recording', example: 'folder/recording.m4a' },
+  video: { purpose: 'To see and hear a video', example: 'folder/video.mp4' },
+};
 
 /**
  * Explains to a model which actions it can use. null if there are none.
@@ -45,7 +69,11 @@ export interface ActionContext {
  * four sample bugs with a 1.5B model that had read the file, while others
  * failed one or more. Measure again before changing it.
  */
-export function describeActions(capabilities: Required<Capabilities>): string | null {
+export function describeActions(
+  capabilities: Required<Capabilities>,
+  modalities: readonly Modality[] = [],
+  tools: readonly Tool[] = [],
+): string | null {
   const { fsRead, fsWrite, allowExec } = capabilities;
   const parts: string[] = [];
   const allowed: string[] = [];
@@ -66,25 +94,49 @@ export function describeActions(capabilities: Required<Capabilities>): string | 
     allowed.push(`You may write: ${fsWrite.join(', ')}.`);
   }
   if (allowExec) parts.push('To run a shell command:\n<run>command</run>');
+  const worksOnFiles = parts.length > 0;
+  // Attached files, and those that a message mentions, are opened without
+  // asking. So explain this only to agents that can discover others: small
+  // models otherwise try to open the example, instead of looking at what they
+  // have already.
+  if (modalities.length > 0 && (fsRead.length > 0 || tools.length > 0)) {
+    parts.push(`${OPENING[modalities[0]!].purpose}:\n<open path="${OPENING[modalities[0]!].example}"/>`);
+    allowed.push(`You may open files of these kinds: ${modalities.join(', ')}.`);
+  }
+  // Of six ways to write this, two small models got this one right most often.
+  for (const { name, description, input } of tools) {
+    const tag = `<tool name="${name}">${input && PLACEHOLDER}</tool>`;
+    const how = input && ` with ${input} in place of the dots`;
+    parts.push(`- ${name}: ${description}. Write ${tag}${how}.`);
+  }
   if (parts.length === 0) return null;
 
   return [
-    'You work on real files by writing tags. Paths are relative to the project folder.',
+    worksOnFiles
+      ? 'You work on real files by writing tags. Paths are relative to the project folder.'
+      : 'You can do things by writing tags. You then get the result.',
     ...parts,
     ...(allowed.length > 0 ? [allowed.join(' ')] : []),
-    'Code in your answer is NOT saved. Only tags change a file. After you write a tag, stop.',
+    worksOnFiles
+      ? 'Code in your answer is NOT saved. Only tags change a file. After you write a tag, stop.'
+      : 'After you write a tag, stop. If you need no tag, just answer.',
   ].join('\n\n');
 }
 
 // One pattern per kind of tag. Text between tags is ignored.
-const TAGS = new RegExp(
+export const TAGS = new RegExp(
   [
-    String.raw`<(?<look>list|read)\s+path="(?<lookPath>[^"]*)"\s*/?>`,
+    String.raw`<(?<look>list|read|open)\s+path="(?<lookPath>[^"]*)"\s*/?>`,
     String.raw`<write\s+path="(?<writePath>[^"]*)"\s*>(?<content>[\s\S]*?)</write>`,
     String.raw`<edit\s+path="(?<editPath>[^"]*)"\s*>\s*<old>(?<oldText>[\s\S]*?)</old>` +
       String.raw`\s*<new>(?<newText>[\s\S]*?)</new>\s*</edit>`,
     String.raw`<run>(?<command>[\s\S]*?)</run>`,
+    String.raw`<tool\s+name="(?<tool>[^"]*)"\s*(?:/>|>(?<input>[\s\S]*?)</tool>)`,
+    // Not what we asked for, but what many models learned in their training.
+    String.raw`<tool_call>\s*(?<call>\{[\s\S]*?\})\s*</tool_call>`,
+    String.raw`<tool_name="?(?<named>[\w-]+)"?>(?<namedInput>[\s\S]*?)</tool_name>`,
     String.raw`<(?:write|edit)\s+path="(?<unfinishedPath>[^"]*)"\s*>`,
+    String.raw`<tool\s+name="(?<unfinishedTool>[^"]*)"\s*>`,
   ].join('|'),
   'g',
 );
@@ -93,7 +145,10 @@ const TAGS = new RegExp(
 export function parseActions(text: string): Action[] {
   return [...text.matchAll(TAGS)].map(({ groups = {} }): Action => {
     if (groups.look) {
-      return { type: groups.look as 'list' | 'read', target: groups.lookPath ?? '' };
+      return { type: groups.look as 'list' | 'read' | 'open', target: groups.lookPath ?? '' };
+    }
+    if (groups.tool !== undefined) {
+      return { type: 'tool', target: groups.tool, input: (groups.input ?? '').trim() };
     }
     if (groups.writePath !== undefined) {
       const content = cleanContent(groups.content ?? '');
@@ -107,9 +162,27 @@ export function parseActions(text: string): Action[] {
         newText: cleanContent(groups.newText ?? ''),
       };
     }
+    if (groups.named !== undefined) {
+      return { type: 'tool', target: groups.named, input: (groups.namedInput ?? '').trim() };
+    }
+    if (groups.call !== undefined) return parseCall(groups.call);
+    if (groups.unfinishedTool !== undefined) {
+      return { type: 'tool', target: groups.unfinishedTool, input: '' };
+    }
     if (groups.command !== undefined) return { type: 'run', target: groups.command.trim() };
     return { type: 'unfinished', target: groups.unfinishedPath ?? '' };
   });
+}
+
+/** {"name": "speak", "arguments": {"input": "Hello"}} */
+function parseCall(json: string): Action {
+  try {
+    const { name, arguments: values } = JSON.parse(json);
+    const input = values?.input ?? Object.values(values ?? {})[0] ?? '';
+    return { type: 'tool', target: String(name), input: String(input).trim() };
+  } catch {
+    return { type: 'unfinished', target: 'tool_call' };
+  }
 }
 
 // Models like to wrap code in ``` lines, which do not belong in the file.
@@ -153,7 +226,7 @@ export function findMentionedFiles(
   let totalBytes = 0;
   for (const [mention] of text.matchAll(/[\w@./-]*\w\.\w+/g)) {
     const path = resolve(context.folder, mention);
-    if (found.has(path) || context.seenFiles.has(path)) continue;
+    if (found.has(path) || context.seenFiles.has(path) || modalityOf(path)) continue;
     const info = statSync(path, { throwIfNoEntry: false });
     if (!info?.isFile() || totalBytes + info.size > maxTotalBytes) continue;
     totalBytes += info.size;
@@ -162,8 +235,22 @@ export function findMentionedFiles(
   return [...found.values()].map((target) => ({ type: 'read', target }));
 }
 
+/** Finds media files that a message mentions and that the agent may open. */
+export function findMentionedMedia(text: string, context: ActionContext): Action[] {
+  const found = new Map<string, string>(); // full path -> as it was mentioned
+  for (const [mention] of text.matchAll(/[\p{L}\p{N}_@./-]*[\p{L}\p{N}_]\.\w+/gu)) {
+    const path = resolve(context.folder, mention);
+    const modality = modalityOf(path);
+    if (!modality || !context.modalities.includes(modality) || context.seenFiles.has(path)) continue;
+    const isInFolder = !relative(context.folder, path).startsWith('..');
+    const isFile = statSync(path, { throwIfNoEntry: false })?.isFile();
+    if (isInFolder && isFile) found.set(path, mention);
+  }
+  return [...found.values()].map((target) => ({ type: 'open', target }));
+}
+
 /**
- * Performs an action inside the sandbox. We do not check permissions here:
+ * Performs an action. Files and commands are used inside the sandbox. We do not check permissions here:
  * macOS does, and a refusal comes back as a failed result.
  */
 export async function runAction(
@@ -171,6 +258,10 @@ export async function runAction(
   context: ActionContext,
 ): Promise<ActionResult> {
   const path = resolve(context.folder, action.target);
+  const modality = modalityOf(path);
+  if (action.type === 'read' && modality && context.modalities.includes(modality)) {
+    return openFile(action.target, path, context); // models mix these up
+  }
   switch (action.type) {
     case 'list':
       return toResult(await runSandboxed('/bin/ls', ['-1Ap', path], context));
@@ -185,6 +276,10 @@ export async function runAction(
         return { ok: false, text: 'You are not allowed to run commands' };
       }
       return toResult(await runSandboxed('/bin/sh', ['-c', action.target], context));
+    case 'open':
+      return openFile(action.target, path, context);
+    case 'tool':
+      return useTool(action, context);
     case 'unfinished':
       return { ok: false, text: 'Nothing was saved, because the end of the tag is missing' };
   }
@@ -199,6 +294,71 @@ async function readFile(path: string, context: ActionContext): Promise<ActionRes
   if (result.exitCode === 0) context.seenFiles.add(path);
   return toResult(result);
 }
+
+async function openFile(target: string, path: string, context: ActionContext): Promise<ActionResult> {
+  if (context.modalities.length === 0) return { ok: false, text: 'You cannot open media files' };
+  if (context.seenFiles.has(path)) {
+    return { ok: false, text: 'You have this file already. Answer now, without any tags.' };
+  }
+  try {
+    const media = await context.openMedia(target);
+    context.seenFiles.add(path);
+    return { ok: true, text: describeMedia(target, media, 1, context.maxOutputBytes), media };
+  } catch (error) {
+    return { ok: false, text: explain(error) };
+  }
+}
+
+type ToolAction = Extract<Action, { type: 'tool' }>;
+const keyOfUse = ({ target, input }: ToolAction) => JSON.stringify([target, input]);
+
+/** Returns the tool, or a problem to tell the agent about. */
+export function chooseTool(action: ToolAction, { tools, toolsUsed }: ActionContext): Tool | string {
+  const tool = tools.find(({ name }) => name === action.target);
+  if (!tool) {
+    const names = tools.map(({ name }) => name).join(', ') || 'none';
+    return `There is no tool with this name. Your tools: ${names}`;
+  }
+  if (tool.input !== '' && ['', PLACEHOLDER, tool.input].includes(action.input)) {
+    return `Write ${tool.input} between the start and the end of the tag`;
+  }
+  // Small models like to repeat themselves. Nobody wants to hear a message, or
+  // get a reminder, eight times.
+  if (!tool.readOnly && toolsUsed.has(keyOfUse(action))) {
+    return 'You have done this already. Answer now, without any tags.';
+  }
+  return tool;
+}
+
+async function useTool(action: ToolAction, context: ActionContext): Promise<ActionResult> {
+  const { folder, agent, signal, toolsUsed, maxOutputBytes = 64 * 1024 } = context;
+  const tool = chooseTool(action, context);
+  if (typeof tool === 'string') return { ok: false, text: tool };
+  // A tool that ignores the signal must not hold up everything.
+  const stopped = Promise.withResolvers<never>();
+  const onStop = () => stopped.reject(new Error('Stopped'));
+  signal.addEventListener('abort', onStop);
+  try {
+    signal.throwIfAborted();
+    const work = Promise.resolve(tool.run(action.input, { folder, agent, signal }));
+    const output = String((await Promise.race([work, stopped.promise])) ?? 'Done.');
+    toolsUsed.add(keyOfUse(action));
+    const isLong = output.length > maxOutputBytes;
+    return {
+      ok: true,
+      text: isLong ? `${output.slice(0, maxOutputBytes)}\n(the rest was cut off)` : output,
+      note: tool.readOnly
+        ? 'If this is all that you need, answer now without any tags.'
+        : 'If the task is finished, answer in one sentence without any tags.',
+    };
+  } catch (error) {
+    return { ok: false, text: explain(error) };
+  } finally {
+    signal.removeEventListener('abort', onStop);
+  }
+}
+
+const explain = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** Returns the new content, or a problem to tell the agent about. */
 type Change = (old: string | null) => string | { problem: string };

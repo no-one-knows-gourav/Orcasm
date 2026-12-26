@@ -131,6 +131,7 @@ function fakeDownloads(t) {
     }
   };
   add('org/gpu-model', { 'config.json': '{"architectures":["XForCausalLM"]}', 'model.safetensors': 3e6 });
+  add('org/sees', { 'config.json': '{"architectures":["XForConditionalGeneration"],"vision_config":{}}', 'model.safetensors': 1e6 });
   add('org/listens', { 'config.json': '{"architectures":["Whisper"]}', 'model.safetensors': 1 });
   add('org/ane-model', { 'm.mlmodelc/weights/w.bin': 2e6, 'config.json': 1 });
   add('org/half', { 'config.json': 1 });
@@ -140,13 +141,16 @@ function fakeDownloads(t) {
 test('downloaded models are found, with their size and kind', (t) => {
   fakeDownloads(t);
   assert.deepEqual(listModels(), [
-    { name: 'org/ane-model', target: 'ane-coreml', sizeMB: 2, writesText: true },
-    { name: 'org/gpu-model', target: 'metal-gpu', sizeMB: 3, writesText: true },
+    { name: 'org/ane-model', target: 'ane-coreml', sizeMB: 2, writesText: true, seesImages: false },
+    { name: 'org/gpu-model', target: 'metal-gpu', sizeMB: 3, writesText: true, seesImages: false },
+    { name: 'org/sees', target: 'metal-gpu', sizeMB: 1, writesText: true, seesImages: true },
   ]);
   assert.equal(findModel('org/none'), null);
   assert.equal(findModelProblem('metal-gpu', 'org/gpu-model'), null);
-  assert.match(findModelProblem('metal-gpu', 'org/none'), /hf download org\/none/);
+  assert.match(findModelProblem('metal-gpu', 'org/none'), /orcasm setup --model org\/none/);
   assert.match(findModelProblem('metal-gpu', 'org/ane-model'), /made for the engine "ane-coreml"/);
+  assert.equal(findModelProblem('metal-gpu', 'org/sees', true), null);
+  assert.match(findModelProblem('metal-gpu', 'org/gpu-model', true), /cannot see images/);
   assert.match(findModelProblem('metal-gpu', 'org/half'), /not complete/);
 });
 

@@ -4,6 +4,8 @@ import { startDevServer, type DevServerOptions } from '../dev/dev-server.js';
 import { describeGraph } from '../runtime/events.js';
 import { Session } from '../dev/session.js';
 import { createRecorder, readTrace } from '../dev/trace.js';
+import { openMediaWithoutModels } from '../media/open-media.js';
+import { checkAgents } from '../runtime/diagnose-team.js';
 import { findMemoryProblem } from '../runtime/estimate-memory.js';
 import { createFakeEngine, ModelPool, modelsOf } from '../runtime/model-pool.js';
 import { describeLoading, parsePort, watchMemory } from './helpers.js';
@@ -38,6 +40,7 @@ export async function dev(args: string[]): Promise<void> {
   onShutdown(() => models.close());
   const problem = values.fake ? null : findMemoryProblem(graph);
   if (problem) console.log(`Warning: ${problem}`);
+  if (!values.fake) checkAgents(graph);
   await models.load(modelsOf(graph));
 
   const description = describeGraph(graph);
@@ -46,6 +49,7 @@ export async function dev(args: string[]): Promise<void> {
     graph,
     scheduler: models,
     folder,
+    openMedia: values.fake ? openMediaWithoutModels : undefined,
     // Or an agent could give itself more permissions for the next start.
     protect: [resolve(file)],
     onEvent: values.record

@@ -52,6 +52,8 @@ const COLUMN_STEP = 10;
 export const HALF = 2; // half the width of a platform
 const TOOL_DISTANCE = 4.6;
 const TOOL_STEP = 2.9;
+const TOOLS_PER_ROW = 3;
+const TOOL_ROW_STEP = 4.8;
 const LANE = 2.5; // distance of a cable from a platform, enough to pass three tools
 
 /** The tools of a node. They belong to one node, because its permissions do. */
@@ -64,15 +66,30 @@ export function toolsOf(node) {
     if (fsRead.length + fsWrite.length > 0) kinds.push('files');
     if (allowExec) kinds.push('commands');
     if (allowNetwork) kinds.push('network');
+    if (node.modalities?.length) kinds.push('media');
+    if (node.tools?.length) kinds.push('tools');
   }
   return kinds.map((kind) => ({ id: `${node.name}/${kind}`, kind, owner: node.name }));
+}
+
+/**
+ * Where the tools of a node stand, relative to it. Those in a second row are
+ * shifted, so that their cables run between the tools of the first row.
+ */
+function toolOffsets(count) {
+  return Array.from({ length: count }, (_, i) => {
+    const isSecond = i >= TOOLS_PER_ROW;
+    const inRow = isSecond ? i - TOOLS_PER_ROW - 0.5 : i - (Math.min(count, TOOLS_PER_ROW) - 1) / 2;
+    return { x: inRow * TOOL_STEP, y: TOOL_DISTANCE + (isSecond ? TOOL_ROW_STEP : 0) };
+  });
 }
 
 /** Where everything stands, and along which corners the cables run. */
 export function arrange(graph) {
   const { places, back } = layout(graph);
   const tools = graph.nodes.flatMap(toolsOf);
-  const rowStep = tools.length > 0 ? 13 : 9;
+  const extra = graph.nodes.some((node) => toolsOf(node).length > TOOLS_PER_ROW) ? TOOL_ROW_STEP : 0;
+  const rowStep = tools.length > 0 ? 13 + extra : 9;
   const positions = new Map(
     [...places].map(([name, { column, row }]) => [name, { x: column * COLUMN_STEP, y: row * rowStep }]),
   );
@@ -81,13 +98,14 @@ export function arrange(graph) {
   const toolPositions = new Map();
   for (const node of graph.nodes) {
     const { x, y } = positions.get(node.name);
-    toolsOf(node).forEach(({ id }, i, { length }) => {
-      toolPositions.set(id, { x: x + (i - (length - 1) / 2) * TOOL_STEP, y: y + TOOL_DISTANCE });
+    const own = toolsOf(node);
+    toolOffsets(own.length).forEach((offset, i) => {
+      toolPositions.set(own[i].id, { x: x + offset.x, y: y + offset.y });
     });
   }
 
   let above = Math.min(...ys) - 3.5;
-  let below = Math.max(...ys) + (tools.length > 0 ? 7 : 3.5);
+  let below = Math.max(...ys) + (tools.length > 0 ? 7 + extra : 3.5);
   const cables = graph.edges.map((edge) => {
     const from = positions.get(edge.from);
     const to = positions.get(edge.to);

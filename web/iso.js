@@ -93,7 +93,7 @@ export function gateModel() {
   ]);
 }
 
-/** Tools: a filing cabinet, a computer, and a radio mast. */
+/** Tools: a filing cabinet, a computer, a radio mast, a picture and a toolbox. */
 export function toolModel(kind) {
   const models = {
     files: () => [
@@ -114,6 +114,25 @@ export function toolModel(kind) {
         createSvg('path', { class: 'prompt', d: 'M6,7 L12,12 L6,17 M16,18 H26' }),
       ]),
       box(-0.6, 0.3, 0, 1.2, 0.42, 0.08, 'bright'),
+    ],
+    media: () => [
+      box(-0.6, -0.3, 0, 0.2, 0.45, 0.45),
+      box(0.4, -0.3, 0, 0.2, 0.45, 0.45),
+      box(-0.9, -0.25, 0.4, 1.8, 0.2, 1.4),
+      onLeftSide([-0.8, -0.05, 1.7], [
+        createSvg('rect', { class: 'screen', width: 41, height: 31, rx: 1.5 }),
+        createSvg('circle', { class: 'signal-dot', cx: 31, cy: 9, r: 3.5 }),
+        createSvg('path', { class: 'prompt', d: 'M4,27 L14,13 L22,23 L28,17 L37,27' }),
+      ]),
+    ],
+    tools: () => [
+      box(-0.85, -0.45, 0, 1.7, 0.9, 0.75),
+      box(-0.85, -0.45, 0.75, 1.7, 0.9, 0.1, 'light'),
+      box(-0.9, -0.5, 0.85, 1.8, 1, 0.3),
+      box(-0.45, -0.08, 1.15, 0.12, 0.16, 0.3, 'bright'),
+      box(0.33, -0.08, 1.15, 0.12, 0.16, 0.3, 'bright'),
+      box(-0.45, -0.08, 1.45, 0.9, 0.16, 0.12, 'bright'),
+      onLeftSide([-0.15, 0.5, 0.95], [createSvg('rect', { class: 'handle', width: 8, height: 7, rx: 1 })]),
     ],
     network: () => {
       const top = [0, 0, 2.3];

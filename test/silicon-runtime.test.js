@@ -14,6 +14,9 @@ const agent = (name, engine = 'metal-gpu') =>
 const pair = defineGraph('pair', (g) => {
   g.connect(agent('a')).to(agent('b', 'ane-coreml')).via('IPC_CONTROL');
 });
+const writers = defineGraph('writers', (g) => {
+  g.add(new AgentNode('w', { engine: 'metal-gpu', model: 'm', resources, capabilities: { fsWrite: ['.'] } }));
+});
 const gated = defineGraph('gated', (g) => {
   g.connect(agent('a')).to(new HumanGateNode('gate', { message: 'OK?' })).via('HUMAN_CHECKPOINT');
 });
@@ -59,12 +62,12 @@ test('two teams cannot work in the same folder at once', async (t) => {
   create();
   const other = mkdtempSync(join(tmpdir(), 'orcasm-'));
   t.after(() => rmSync(other, { recursive: true }));
-  const first = runtime.run(pair, { prompt: 'one' });
-  const second = runtime.run(pair, { prompt: 'two', folder: other });
-  await assert.rejects(runtime.run(pair, { prompt: 'three', folder: '.' }), /Another team/);
-  assert.equal((await first).reason, 'complete');
-  assert.equal((await second).reason, 'complete');
-  assert.equal((await runtime.run(pair, { prompt: 'three' })).reason, 'complete');
+  const first = runtime.run(writers, { prompt: 'one' });
+  const second = runtime.run(writers, { prompt: 'two', folder: other });
+  const reader = runtime.run(pair, { prompt: 'changes nothing' });
+  await assert.rejects(runtime.run(writers, { prompt: 'three', folder: '.' }), /Another team/);
+  for (const run of [first, second, reader]) assert.equal((await run).reason, 'complete');
+  assert.equal((await runtime.run(writers, { prompt: 'three' })).reason, 'complete');
 });
 
 test('a run can be stopped, by its signal or by closing', async () => {

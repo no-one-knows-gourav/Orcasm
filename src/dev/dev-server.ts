@@ -55,6 +55,7 @@ const FILES: Record<string, [file: string, type: string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/nunito.woff2': ['nunito.woff2', 'font/woff2'],
+  '/logo.svg': ['logo.svg', 'image/svg+xml'],
   ...Object.fromEntries(
     SCRIPTS.map((name) => [`/${name}.js`, [`${name}.js`, 'text/javascript; charset=utf-8'] as [string, string]]),
   ),
@@ -64,7 +65,7 @@ const SECURITY_HEADERS = {
   // Load nothing from other websites, and do not let them embed our page:
   // they could trick someone into clicking "Approve".
   'content-security-policy':
-    "default-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'",
+    "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'",
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
   'cache-control': 'no-store',

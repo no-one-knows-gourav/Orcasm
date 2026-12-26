@@ -6,6 +6,8 @@ export type EngineTarget = (typeof ENGINES)[number];
 export type ChatMessage = {
   role: 'system' | 'user' | 'assistant';
   content: string;
+  /** JPEG files as base64. Only for models that can see. */
+  images?: string[];
 };
 
 export type GenerationRequest = {

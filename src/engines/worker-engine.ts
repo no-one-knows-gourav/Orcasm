@@ -7,9 +7,13 @@ import type {
   GenerationEvent,
   GenerationRequest,
 } from './engine.js';
+import { findModel } from './find-model.js';
 import { WorkerProcess } from './worker-process.js';
 
-/** The parts of the chip that we can use, and the program for each. */
+/**
+ * The parts of the chip that we can use, and the program for each. Models that
+ * can see have another one, see below.
+ */
 const WORKERS = {
   'metal-gpu': 'mlx_worker.py',
   'ane-coreml': 'coreml_worker.py',
@@ -44,9 +48,8 @@ export class WorkerEngine implements Engine {
 
   constructor(options: WorkerEngineOptions) {
     const { target, model, command, contextsFolder = CONTEXTS_FOLDER } = options;
-    const script = fileURLToPath(
-      new URL(`../../python/${WORKERS[target]}`, import.meta.url),
-    );
+    const worker = findModel(model)?.seesImages ? 'vision_worker.py' : WORKERS[target];
+    const script = fileURLToPath(new URL(`../../python/${worker}`, import.meta.url));
     // -B: Python shall not write its own files next to our programs.
     this.#command = command ?? [findPython(), '-B', script, model, contextsFolder];
   }

@@ -33,8 +33,9 @@ type AgentDescription = Pick<
   | 'instructions'
   | 'priority'
   | 'capabilities'
+  | 'modalities'
   | 'resources'
->;
+> & { tools: { name: string; description: string; readOnly: boolean }[] };
 type GateDescription = Pick<HumanGateNode, 'kind' | 'name' | 'message' | 'command'>;
 
 /** The graph as plain data, for example to send it to a browser. */
@@ -47,7 +48,9 @@ export function describeGraph(graph: Graph): GraphDescription {
         return { kind, name, message, command };
       }
       const { kind, name, engine, model, instructions, priority, capabilities, resources } = node;
-      return { kind, name, engine, model, instructions, priority, capabilities, resources };
+      const { modalities } = node;
+      const tools = node.tools.map(({ name, description, readOnly }) => ({ name, description, readOnly }));
+      return { kind, name, engine, model, instructions, priority, capabilities, modalities, tools, resources };
     }),
     edges: graph.edges.map(({ from, to, channel }) => ({
       from: from.name,

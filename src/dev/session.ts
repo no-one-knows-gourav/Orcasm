@@ -1,5 +1,6 @@
 import type { Graph } from '../graph/graph.js';
 import { runWithEvents } from '../runtime/run-with-events.js';
+import type { MediaOpener } from '../media/open-media.js';
 import type { TaskRunner } from '../scheduler/scheduler.js';
 import type { MemoryPressure } from '../system/memory-monitor.js';
 import type { SessionEvent, TimedEvent } from '../runtime/events.js';
@@ -11,6 +12,8 @@ export interface SessionOptions {
   folder: string;
   /** Files that no agent may change. */
   protect?: string[];
+  /** See RunOptions. */
+  openMedia?: MediaOpener;
   /** Called for every event, for example to record it. */
   onEvent?: (event: TimedEvent) => void;
 }
@@ -69,13 +72,14 @@ export class Session {
 
   /** Never throws. */
   async #execute(prompt: string, signal: AbortSignal): Promise<void> {
-    const { graph, scheduler, folder, protect } = this.#options;
+    const { graph, scheduler, folder, protect, openMedia } = this.#options;
     let end: TimedEvent | null = null;
     try {
       await runWithEvents(graph, {
         scheduler,
         folder,
         protect,
+        openMedia,
         prompt,
         signal,
         nextGateId: () => ++this.#lastGateId,

@@ -16,6 +16,8 @@ export interface PythonInfo {
   mlxLmVersion: string | null;
   /** Installed coremltools version. Only needed for the Neural Engine. */
   coremltoolsVersion: string | null;
+  /** Installed mlx-vlm version. Only needed for images, recordings and videos. */
+  mlxVlmVersion: string | null;
   /** Can MLX calculate on the GPU? null if MLX is not installed. */
   gpuWorks: boolean | null;
 }
@@ -59,6 +61,7 @@ print(json.dumps({
     "architecture": platform.machine(),
     "mlxLmVersion": version("mlx-lm"),
     "coremltoolsVersion": version("coremltools"),
+    "mlxVlmVersion": version("mlx-vlm"),
     "gpuWorks": gpu_works,
 }))
 `;

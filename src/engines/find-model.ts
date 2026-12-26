@@ -1,8 +1,14 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { VENV_FOLDER } from '../system/paths.js';
 import type { WorkerTarget } from './worker-engine.js';
+
+/** What `orcasm setup` downloads, and the templates use. */
+export const STARTER_MODEL = 'mlx-community/Qwen2.5-Coder-1.5B-Instruct-4bit';
+export const NEURAL_ENGINE_MODEL = 'anemll/anemll-Qwen-Qwen2.5-0.5B-Instruct-ctx2048-monolithic_0.3.5';
+
+/** A small model that can see, to recommend. */
+export const SEEING_MODEL = 'mlx-community/Qwen3-VL-2B-Instruct-4bit';
 
 export interface LocalModel {
   /** A Hugging Face model name, or the folder it is in. */
@@ -13,6 +19,8 @@ export interface LocalModel {
   sizeMB: number;
   /** False for models that listen, translate or classify, as far as we can tell. */
   writesText: boolean;
+  /** Can it also look at images? */
+  seesImages: boolean;
 }
 
 /** Where Hugging Face's own programs keep downloads. */
@@ -22,10 +30,19 @@ function hubFolder(): string {
   return HF_HUB_CACHE || join(HF_HOME || join(cache, 'huggingface'), 'hub');
 }
 
+const downloadFolder = (name: string) => join(hubFolder(), `models--${name.replaceAll('/', '--')}`);
+
+/** Is the model here, and was its download not interrupted? */
+export function isDownloaded(name: string): boolean {
+  if (!findModel(name)?.target) return false;
+  const blobs = join(downloadFolder(name), 'blobs');
+  return !isFolder(blobs) || !readdirSync(blobs).some((file) => file.endsWith('.incomplete'));
+}
+
 /** Looks on this Mac only. Returns null if the model is not here. */
 export function findModel(name: string): LocalModel | null {
   if (isFolder(name)) return inspect(name, name);
-  const folder = join(hubFolder(), `models--${name.replaceAll('/', '--')}`);
+  const folder = downloadFolder(name);
   try {
     // The name of the version that was downloaded last.
     const version = readFileSync(join(folder, 'refs', 'main'), 'utf8').trim();
@@ -45,13 +62,29 @@ export function listModels(): LocalModel[] {
     .filter((model) => model?.target && model.writesText) as LocalModel[];
 }
 
+const howToDownload = (name: string) => `Download it with: npx orcasm setup --model ${name}`;
+
+/** Explains why this model cannot write down speech, or returns null if it can. */
+export function findTranscriberProblem(name: string): string | null {
+  return findModel(name)
+    ? null
+    : `The speech model ${name} is not on this Mac. ${howToDownload(name)}`;
+}
+
 /** Explains what is wrong with this choice, or returns null if it is fine. */
-export function findModelProblem(target: WorkerTarget, name: string): string | null {
+export function findModelProblem(
+  target: WorkerTarget,
+  name: string,
+  needsToSee = false,
+): string | null {
   const model = findModel(name);
   if (!model) {
-    return `The model ${name} is not on this Mac. Download it with: ${VENV_FOLDER}/bin/hf download ${name}`;
+    return `The model ${name} is not on this Mac. ${howToDownload(name)}`;
   }
-  if (model.target === target) return null;
+  if (model.target === target) {
+    if (!needsToSee || model.seesImages) return null;
+    return `The model ${name} cannot see images. Use one that can, such as ${SEEING_MODEL}`;
+  }
   if (model.target === null) return `The model ${name} is not complete, or of an unknown kind`;
   return `The model ${name} is made for the engine "${model.target}", not for "${target}"`;
 }
@@ -64,16 +97,19 @@ function inspect(name: string, folder: string): LocalModel {
     : has('.safetensors') && existsSync(join(folder, 'config.json'))
       ? 'metal-gpu'
       : null;
-  const writesText = target === 'ane-coreml' || canWriteText(folder);
-  return { name, target, sizeMB: Math.round(sizeOf(folder) / 1e6), writesText };
+  const abilities =
+    target === 'ane-coreml' ? { writesText: true, seesImages: false } : findAbilities(folder);
+  return { name, target, sizeMB: Math.round(sizeOf(folder) / 1e6), ...abilities };
 }
 
-function canWriteText(folder: string): boolean {
+function findAbilities(folder: string): Pick<LocalModel, 'writesText' | 'seesImages'> {
   try {
-    const { architectures } = JSON.parse(readFileSync(join(folder, 'config.json'), 'utf8'));
-    return !architectures || /CausalLM|LMHeadModel/.test(String(architectures));
+    const config = JSON.parse(readFileSync(join(folder, 'config.json'), 'utf8'));
+    const kind = String(config.architectures ?? (config.model_type === 'whisper' ? 'Whisper' : 'CausalLM'));
+    const seesImages = 'vision_config' in config && /ConditionalGeneration|CausalLM/.test(kind);
+    return { writesText: seesImages || /CausalLM|LMHeadModel/.test(kind), seesImages };
   } catch {
-    return false;
+    return { writesText: false, seesImages: false };
   }
 }
 

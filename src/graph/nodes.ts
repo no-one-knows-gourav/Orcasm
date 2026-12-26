@@ -1,5 +1,7 @@
 import { ENGINES, type EngineTarget } from '../engines/engine.js';
+import { DEFAULT_TRANSCRIBER, MODALITIES, type Modality } from '../media/media.js';
 import { PRIORITIES, type Priority } from '../scheduler/priority.js';
+import type { Tool } from '../tools/tool.js';
 import { MemoryBudget } from './memory-budget.js';
 
 /**
@@ -25,6 +27,16 @@ export interface AgentConfig {
   /** Tells the model what its job is. */
   instructions?: string;
   capabilities?: Capabilities;
+  /**
+   * The media it works with. It may then open such files in the project folder
+   * and those attached to the task, without any other permission. Images and
+   * videos need a model that can see. Speech is written down for the model.
+   */
+  modalities?: readonly Modality[];
+  /** The model that writes down speech. Default: a small Whisper. */
+  transcriber?: string;
+  /** What else it can do: `apple.speak`, or your own from `defineTool`. */
+  tools?: readonly Tool[];
   /** Who goes first when several agents want to run. Default: interactive. */
   priority?: Priority;
   resources: MemoryBudget;
@@ -38,6 +50,9 @@ export class AgentNode {
   readonly model: string;
   readonly instructions: string;
   readonly capabilities: Readonly<Required<Capabilities>>;
+  readonly modalities: readonly Modality[];
+  readonly transcriber: string;
+  readonly tools: readonly Tool[];
   readonly priority: Priority;
   readonly resources: MemoryBudget;
 
@@ -58,12 +73,21 @@ export class AgentNode {
     if (typeof (config.instructions ?? '') !== 'string') {
       throw new Error(`${where}: instructions must be text`);
     }
+    const modalities = checkModalities(config.modalities ?? [], where);
+    if (config.engine !== 'metal-gpu' && modalities.some((modality) => modality !== 'audio')) {
+      throw new Error(`${where}: images and videos need the engine "metal-gpu"`);
+    }
+    const transcriber = config.transcriber ?? DEFAULT_TRANSCRIBER;
+    checkText(transcriber, `${where}: transcriber`);
 
     this.name = name;
     this.engine = config.engine;
     this.model = config.model;
     this.instructions = config.instructions ?? '';
     this.capabilities = completeCapabilities(config.capabilities ?? {}, where);
+    this.modalities = modalities;
+    this.transcriber = transcriber;
+    this.tools = checkTools(config.tools ?? [], where);
     this.priority = priority;
     this.resources = config.resources;
     Object.freeze(this);
@@ -124,6 +148,26 @@ function completeCapabilities(
     allowExec: flag('allowExec'),
     allowNetwork: flag('allowNetwork'),
   });
+}
+
+function checkModalities(given: readonly Modality[], where: string): readonly Modality[] {
+  const isKnown = Array.isArray(given) && given.every((modality) => MODALITIES.includes(modality));
+  if (!isKnown) {
+    throw new Error(`${where}: modalities must be a list with any of ${MODALITIES.join(', ')}`);
+  }
+  return Object.freeze([...new Set(given)]);
+}
+
+function checkTools(given: readonly Tool[], where: string): readonly Tool[] {
+  const isTool = (tool: Partial<Tool> | null) =>
+    typeof tool?.name === 'string' && typeof tool.run === 'function';
+  if (!Array.isArray(given) || !given.every(isTool)) {
+    throw new Error(`${where}: tools must be a list of tools made with defineTool`);
+  }
+  const names = given.map(({ name }) => name);
+  const twice = names.find((name, i) => names.indexOf(name) !== i);
+  if (twice) throw new Error(`${where}: two tools are named "${twice}"`);
+  return Object.freeze([...given]);
 }
 
 // Names will appear in file names and logs, so we keep them simple.

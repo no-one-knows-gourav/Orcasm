@@ -14,3 +14,6 @@ native/build/
 
 # Python
 __pycache__/
+
+# Pictures and the launch video, kept on this Mac only. What the README shows is in docs/images
+/branding/

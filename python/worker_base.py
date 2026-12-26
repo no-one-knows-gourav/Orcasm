@@ -6,6 +6,8 @@ Usage: <name>_worker.py <model> <folder for evicted contexts>
 Reads one JSON message per line from standard input:
     {"type": "start", "id": 1, "messages": [...], "maxTokens": 100,
      "temperature": 0.7, "topP": 1}
+                                    a message may have "images", a list of JPEG
+                                    files as base64, for vision_worker.py only
     {"type": "next", "ids": [1, 2]} produce one more token for each, together
     {"type": "cancel", "id": 1}     make the following "next" the last one
     {"type": "evict", "id": 1}      move a paused generation's context to disk
@@ -104,11 +106,14 @@ def begin():
 
 
 def fail_to_load(error):
+    hint = "Is it downloaded?"
+    if isinstance(error, ModuleNotFoundError):
+        hint = "A Python package is missing. To see which, run: npx orcasm doctor"
     send(
         type="error",
         id=0,
         message=f"Could not load the model {model_name}. "
-        f"Is it downloaded? ({type(error).__name__}: {error})",
+        f"{hint} ({type(error).__name__}: {error})",
     )
     exit_now(1)
 
@@ -132,12 +137,16 @@ class BaseGeneration:
         self.file = os.path.join(own_folder, f"{self.id}{self.file_type}")
         self.evicted = False
 
+    def encode(self):
+        """Turns the messages into the tokens of the prompt."""
+        return self.tokenizer.apply_chat_template(
+            self.request["messages"], add_generation_prompt=True
+        )
+
     def start(self):
         request = self.request
         try:
-            prompt = self.tokenizer.apply_chat_template(
-                request["messages"], add_generation_prompt=True
-            )
+            prompt = self.encode()
         except Exception as error:
             raise InvalidRequest(f"The model cannot use these messages: {error}")
 

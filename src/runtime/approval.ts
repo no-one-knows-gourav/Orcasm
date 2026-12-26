@@ -20,6 +20,8 @@ export interface ApprovalRequest {
   changes: FileChange[];
   /** Commands that agents ran since then. Their effects are not in `changes`. */
   commandsRun: CommandRun[];
+  /** Tools that agents used since then, except those that only look things up. */
+  toolsUsed: ToolUse[];
   /** Runs after approval, without a sandbox. */
   command: string | null;
   /** What the npm scripts in the command stand for at this moment. */
@@ -35,6 +37,12 @@ export interface CommandRun {
   command: string;
 }
 
+export interface ToolUse {
+  node: string;
+  tool: string;
+  input: string;
+}
+
 export interface ApprovalContext {
   graph: Graph;
   gate: HumanGateNode;
@@ -42,13 +50,14 @@ export interface ApprovalContext {
   text: string;
   changes: FileChange[];
   commandsRun: CommandRun[];
+  toolsUsed: ToolUse[];
   folder: string;
   /** The person said yes, but agents did more in the meantime. */
   askedAgain: boolean;
 }
 
 export function describeApproval(context: ApprovalContext): ApprovalRequest {
-  const { graph, gate, from, text, changes, commandsRun, folder, askedAgain } = context;
+  const { graph, gate, from, text, changes, commandsRun, toolsUsed, folder, askedAgain } = context;
   const { command, message } = gate;
   const next = graph.edges.filter((edge) => edge.from === gate).map(({ to }) => to);
   const agents = next.filter((node) => node.kind === 'agent');
@@ -70,6 +79,7 @@ export function describeApproval(context: ApprovalContext): ApprovalRequest {
   if (next.length > 0) {
     ifRejected.push(`${joinNames(next.map(({ name }) => name))} will not receive anything from this step.`);
   }
+  if (toolsUsed.length > 0) ifRejected.push('What agents did with their tools is not undone.');
   if (changes.length > 0 || commandsRun.length > 0) {
     ifRejected.push('What agents changed stays changed. You have to undo it yourself.');
   }
@@ -94,6 +104,7 @@ export function describeApproval(context: ApprovalContext): ApprovalRequest {
     text,
     changes,
     commandsRun,
+    toolsUsed,
     command,
     scripts,
     ifApproved,
@@ -102,12 +113,14 @@ export function describeApproval(context: ApprovalContext): ApprovalRequest {
   };
 }
 
-function describeRights({ capabilities }: AgentNode): string {
+function describeRights({ capabilities, tools }: AgentNode): string {
   const { fsWrite, allowExec, allowNetwork } = capabilities;
   const rights: string[] = [];
   if (fsWrite.length > 0) rights.push(`change files in ${fsWrite.join(', ')}`);
   if (allowExec) rights.push('run commands in its sandbox');
   if (allowExec && allowNetwork) rights.push('use the network');
+  const acting = tools.filter(({ readOnly }) => !readOnly).map(({ name }) => name);
+  if (acting.length > 0) rights.push(`use ${acting.join(', ')}`);
   return rights.length > 0
     ? `It can ${joinNames(rights)} without asking you.`
     : 'It cannot change files or run commands.';
@@ -143,7 +156,7 @@ function findScripts(command: string, folder: string): { name: string; command: 
 export function formatApproval(request: ApprovalRequest): string {
   const list = (title: string, lines: string[]) =>
     lines.length > 0 ? `\n${title}\n${lines.map((line) => `  - ${line}`).join('\n')}\n` : '';
-  const { from, text, changes, commandsRun, command, scripts } = request;
+  const { from, text, changes, commandsRun, toolsUsed, command, scripts } = request;
   return revealHidden(
     `${request.message}\n` +
       list('Please note', request.warnings) +
@@ -155,6 +168,10 @@ export function formatApproval(request: ApprovalRequest): string {
       list(
         'Commands that agents ran',
         commandsRun.map((run) => `${run.node}: ${run.command}`),
+      ) +
+      list(
+        'Tools that agents used',
+        toolsUsed.map(({ node, tool, input }) => `${node}: ${tool} ${input.replaceAll('\n', '\n    ')}`.trim()),
       ) +
       (command === null ? '' : `\nCommand\n  ${command.replaceAll('\n', '\n  ')}\n`) +
       scripts.map((script) => `  "${script.name}" stands for: ${script.command}\n`).join('') +

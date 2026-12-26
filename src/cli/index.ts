@@ -2,16 +2,27 @@
 import { VERSION } from '../version.js';
 import { dev, replay } from './dev.js';
 import { doctor } from './doctor.js';
+import { init } from './init.js';
 import { serve } from './serve.js';
+import { setup } from './setup.js';
 import { installShutdownHandlers, shutdown } from './shutdown.js';
 
 installShutdownHandlers();
 
 const HELP = `orcasm ${VERSION}
+Teams of AI agents that run on your Mac.
+Using Apple Silicon for seamless workflows
 
 Usage: orcasm <command>
 
 Commands:
+  setup          Install what Orcasm needs, and a small model. Asks before it downloads
+                   -m, --model <name>   Another model from Hugging Face instead
+                   --media              Also for images, recordings and videos
+                   --neural-engine      Also for the Neural Engine
+                   -y, --yes            Do not ask
+  init <name>    Create a program to start from: chat, media, tools,
+                 team or practice
   doctor [file]  Check that this Mac is ready to run Orcasm, and the team in a file
   serve          Run a model with an OpenAI-compatible API on localhost
                    -m, --model <name>   Model to load (must be downloaded)
@@ -44,6 +55,12 @@ switch (argument) {
     await runUntilStopped(async (args) => {
       process.exitCode = await doctor(args);
     });
+    break;
+  case 'setup':
+    await runUntilStopped(setup);
+    break;
+  case 'init':
+    await runUntilStopped(init);
     break;
   case 'serve':
     await runUntilStopped(serve);

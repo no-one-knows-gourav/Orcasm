@@ -22,6 +22,7 @@ body {
 
 /* --- Top --- */
 #top { grid-area: top; display: flex; align-items: center; gap: 1.5rem; padding: .55rem 1rem; border-bottom: 1px solid var(--line); }
+#logo { width: 44px; height: 44px; margin-right: -.9rem; }
 #top > div { min-width: 0; max-width: 22rem; }
 #folder { color: var(--soft); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #run { flex: 1; display: flex; gap: .5rem; min-width: 0; }

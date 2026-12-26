@@ -19,7 +19,7 @@ function describe({ command, receivers = [], ...rest }) {
       g.connect(gate).to(node).via(node.kind === 'agent' ? 'IPC_CONTROL' : 'HUMAN_CHECKPOINT');
     }
   });
-  const nothing = { changes: [], commandsRun: [], folder: '/nonexistent', askedAgain: false };
+  const nothing = { changes: [], commandsRun: [], toolsUsed: [], folder: '/nonexistent', askedAgain: false };
   return describeApproval({ graph, gate, from: 'writer', text: 'I did it', ...nothing, ...rest });
 }
 
@@ -77,7 +77,7 @@ test('scripts of other package managers are explained as well', (t) => {
   for (const command of ['pnpm run check', 'yarn run check', 'bun run check', 'npm --silent run -s check']) {
     const gate = new HumanGateNode('gate', { message: 'OK?', command });
     const graph = defineGraph('g', (g) => g.add(gate));
-    const request = describeApproval({ graph, gate, from: 'x', text: '', changes: [], commandsRun: [], folder });
+    const request = describeApproval({ graph, gate, from: 'x', text: '', changes: [], commandsRun: [], toolsUsed: [], folder });
     assert.deepEqual(request.scripts, [{ name: 'check', command: 'node t.js' }], command);
   }
 });

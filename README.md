@@ -1,226 +1,128 @@
-# Orcasm
+<div align="center">
 
-Multi-agent inference and orchestration for Apple Silicon.
+![Orcasm: teams of AI agents that run on your Mac, using Apple Silicon for seamless workflows](docs/images/banner.png)
 
-> Early development: expect changes between versions. See the
-> [design spec](docs/design-spec.md) for where this is going, and
-> [what is built so far](docs/spec-status.md).
+**[Get started](#get-started)** &nbsp;·&nbsp; **[Guide](docs/guide.md)** &nbsp;·&nbsp; **[What is built](docs/spec-status.md)** &nbsp;·&nbsp; **[Changelog](CHANGELOG.md)**
 
-Requires an Apple Silicon Mac with macOS 15, Node.js 22 and Python 3.11, or newer.
+</div>
+
+Describe a team of AI agents in a few lines of JavaScript. Orcasm runs it on the GPU and the
+Neural Engine of your Mac, shows you every step, and asks before it goes on.
+
+![On the left, the code of a team. On the right, the same team as an isometric map](docs/images/code-to-map.jpg)
+
+| | |
+|---|---|
+| **On your Mac** | No cloud, no account, no API key, and no costs per message |
+| **A live map of your team** | See who works on what, how fast, and with how much memory |
+| **You decide** | Read what an agent changed before the team goes on |
+| **Only what you allow** | macOS keeps agents out of all other files, commands and the network |
+| **More than text** | Agents take in images, recordings and videos, and use your own tools |
+| **Two engines, one team** | Models on the GPU and on the Neural Engine work at the same time |
 
 ## Get started
 
+You need a Mac with Apple Silicon (M1 or newer), macOS 15 or newer, and
+[Node.js](https://nodejs.org) 22 or newer. In a new folder:
+
 ```bash
-npm install orcasm       # in the folder of your project
-npx orcasm doctor        # says what is missing on this Mac, and how to get it
+npm install orcasm
+npx orcasm setup            # once: installs the rest, and a small model (1.4 GB in total)
+npx orcasm init chat        # creates chat.mjs
+node chat.mjs
 ```
 
-Models run in Python, with [mlx-lm](https://github.com/ml-explore/mlx-lm). Set it up once,
-and download a small model to start with (about 900 MB):
+<details>
+<summary><b>What setup does, and how to remove it</b></summary>
+
+It shows what it will download, and asks first. You do not need Python: it installs its own
+into `~/.cache/orcasm`, with the exact package versions that Orcasm was tested with, and does
+not change any other Python. Models go to `~/.cache/huggingface`, where other programs find
+them too. If it is interrupted, run it again.
+
+| | |
+|---|---|
+| `npx orcasm setup --media` | Also what agents need for images, recordings and videos (2.5 GB) |
+| `npx orcasm setup --neural-engine` | Also what agents need for the Neural Engine (1 GB) |
+| `npx orcasm setup --model <name>` | Another [MLX model](https://huggingface.co/mlx-community) instead of the small one |
+| `npx orcasm doctor` | Checks this Mac, and says how to repair what is wrong |
+
+To remove everything but the models: `rm -rf ~/.cache/orcasm`
+
+</details>
+
+## Watch a team at work
 
 ```bash
-python3 -m venv ~/.cache/orcasm/venv
-~/.cache/orcasm/venv/bin/pip install mlx-lm
-~/.cache/orcasm/venv/bin/hf download mlx-community/Qwen2.5-Coder-1.5B-Instruct-4bit
-```
-
-Then let a small team fix a bug in a practice project:
-
-```bash
-cp -r node_modules/orcasm/examples/practice-project .
+npx orcasm init practice    # a small project with a bug
 cd practice-project
-npx orcasm dev team.mjs  # add --fake to look around without a model
+npx orcasm dev team.mjs     # add --fake to look around without a model
 ```
 
 Open the link from the terminal and give the team this task: *The function multiply in
 src/math.mjs adds instead of multiplying. Fix it.*
 
-## Describe a team of agents
+![The page of orcasm dev: an agent fixed the bug, and the team waits for approval](docs/images/dev.png)
 
-Save this as `team.mjs`:
+## In your own code
+
+**A chat that remembers**
 
 ```js
-import { AgentNode, defineGraph, MemoryBudget } from 'orcasm';
+import { SiliconRuntime } from 'orcasm';
+
+const runtime = new SiliconRuntime();
+const chat = runtime.chat({
+  model: 'mlx-community/Qwen2.5-Coder-1.5B-Instruct-4bit',
+  instructions: 'You are a friendly cook.',
+});
+await chat.send('I have eggs and rice.');
+console.log(await chat.send('What can I make with them?')); // remembers the eggs
+await runtime.close();
+```
+
+**A team, with you in the middle**
+
+```js
+import { AgentNode, defineGraph, HumanGateNode, MemoryBudget } from 'orcasm';
 
 const model = 'mlx-community/Qwen2.5-Coder-1.5B-Instruct-4bit';
-const resources = new MemoryBudget({ maxContextTokens: 4096, softCapMB: 256 });
+const resources = new MemoryBudget({ maxContextTokens: 8192, softCapMB: 512 });
 
-export const team = defineGraph('my-team', (g) => {
-  const planner = new AgentNode('planner', { engine: 'metal-gpu', model, resources });
+export const team = defineGraph('fix-and-explain', (g) => {
   const writer = new AgentNode('writer', {
     engine: 'metal-gpu',
     model,
     resources,
+    instructions: 'You are a programmer who fixes bugs in files.',
     capabilities: { fsRead: ['./src'], fsWrite: ['./src'] }, // the rest is denied
   });
-  g.connect(planner).to(writer).via('IPC_CONTROL');
-});
-```
-
-Graphs are checked when they are defined. `npx orcasm doctor team.mjs` tells you whether
-this Mac has the models and the memory that a team needs.
-
-### Run a team from your own code
-
-```js
-import { approveInTerminal, SiliconRuntime } from 'orcasm';
-import { team } from './team.mjs';
-
-const runtime = new SiliconRuntime();
-try {
-  const { reason, turns } = await runtime.run(team, {
-    prompt: 'Add a function that checks if a word is a palindrome',
-    onApproval: approveInTerminal, // or your own function that returns true or false
-    onEvent: (event) => event.type === 'token' && process.stdout.write(event.text),
+  const review = new HumanGateNode('review', {
+    message: 'Keep this change and run the tests?',
+    command: 'node math.check.mjs',
   });
-} finally {
-  await runtime.close(); // stops the models, so that your program can end
-}
-```
-
-Agents work in the current folder, or in `folder`. They can never change your main script,
-nor any file in `protect`: add the files that define your team. Models stay loaded between
-runs. `new SiliconRuntime({ fake: true })` lets you try things without a model.
-
-The examples need a [development setup](#development):
-
-| Example | Shows |
-|---|---|
-| `node examples/run-team.js` | agents that pass text to each other |
-| `node examples/fix-bug.js` | agents that fix a file, a review by you, then the tests |
-| `node examples/two-engines.js` | two models, on the GPU and on the Neural Engine |
-| `node examples/my-app/server.js` | a small app with the components of `orcasm/ui` |
-| `node examples/batch.js` | four agents, one by one and all together |
-
-### Use the Neural Engine
-
-The Neural Engine is a separate part of the chip for running models. It suits small helpers
-that work next to a larger model on the GPU, and it needs models that were converted for it:
-
-```bash
-~/.cache/orcasm/venv/bin/pip install coremltools
-~/.cache/orcasm/venv/bin/hf download anemll/anemll-Qwen-Qwen2.5-0.5B-Instruct-ctx2048-monolithic_0.3.5
-```
-
-```js
-const helper = new AgentNode('helper', {
-  engine: 'ane-coreml',
-  model: 'anemll/anemll-Qwen-Qwen2.5-0.5B-Instruct-ctx2048-monolithic_0.3.5',
-  resources: new MemoryBudget({ maxContextTokens: 2048, softCapMB: 64 }),
+  g.connect(writer).to(review).via('HUMAN_CHECKPOINT');
 });
 ```
 
-- It runs models from [ANEMLL](https://huggingface.co/anemll) that are one file
-  ("monolithic") with the functions `infer` and `prefill`. Tested with the one above.
-- The first start takes a few minutes, because macOS prepares the model for your chip.
-  Later starts take seconds.
-- It writes one answer at a time. Several agents on it take turns.
-- Working together helps, but is not free, because both share the memory. On an M3 on
-  battery, a 1.5B model on the GPU wrote about 26 tokens per second alone, and this one
-  about 39. At the same time, they wrote about 24 and 22.
+## Find your way
 
-### Several models in one team
-
-Each agent names its own `engine` and `model`. Agents with the same model share it. Models on
-the GPU take turns with each other, while the GPU and the Neural Engine work at the same
-time. All models of a team are in memory for as long as it runs, and you are warned if they
-probably do not fit.
-
-### Watch and control a team in the browser
-
-```bash
-npx orcasm dev team.mjs      # a file that exports one graph
-```
-
-Agents work in the folder where you start this. Open the link from the terminal to give
-the team a task, and approve or reject what a `HumanGateNode` asks. The scene shows agents
-as towers, human gates as a person at a barrier, and the files, commands and network that
-each agent may use as small stations. Select one to see its settings, input, output and
-measurements. The slider at the bottom takes you back to any moment of the run.
-
-Keep the link to yourself: whoever has it can approve commands on your Mac.
-
-With `--record <folder>`, every run is saved as a file. `orcasm replay <file>` shows it
-again, without running anything. Prompts, answers, commands and file contents are left out
-unless you add `--include-text`; names of agents and files are always included.
-
-### Show a team in your own app
-
-`orcasm/ui` contains the parts of that page as Web Components. They work in plain HTML and
-with frameworks, for example in a Tauri or Electron app.
-
-```js
-import { TeamStore } from 'orcasm/ui'; // in the browser
-
-const store = new TeamStore(graph); // your server sends describeGraph(team)
-document.querySelector('orcasm-topology-canvas').store = store;
-store.add(event); // and then every event that `onEvent` receives
-```
-
-| Element | Shows |
+| I want to | Look at |
 |---|---|
-| `<orcasm-topology-canvas>` | the scene. Sends `orcasm-select` with `{ id }` |
-| `<orcasm-human-gate-card>` | what waits for approval. Sends `orcasm-decide` with `{ id, approved }` |
-| `<orcasm-stream-thread>` | the conversation, or that of one agent with `node="writer"` |
-| `<orcasm-hardware-hud>` | what the GPU and the Neural Engine do for the team |
-| `<orcasm-permission-matrix>` | who may read, change and run what |
+| start from a program that works | `npx orcasm init chat`, `media`, `tools`, `team` or `practice` |
+| save chats, and stream answers | [Chat with an agent](docs/guide.md#chat-with-an-agent) |
+| use images, recordings and videos | [Images, recordings and videos](docs/guide.md#images-recordings-and-videos) |
+| give agents tools, also those of macOS | [Tools](docs/guide.md#tools) |
+| build a team, and run it from my program | [Describe a team of agents](docs/guide.md#describe-a-team-of-agents) |
+| use the Neural Engine | [Use the Neural Engine](docs/guide.md#use-the-neural-engine) |
+| show a team in my own app | [Show a team in your own app](docs/guide.md#show-a-team-in-your-own-app) |
+| know what agents can and cannot do | [What agents may do](docs/guide.md#what-agents-may-do) |
+| connect other tools to my models | [OpenAI-compatible tools](docs/guide.md#use-it-with-openai-compatible-tools) |
+| find out why something does not work | `npx orcasm doctor` |
 
-Change the colours with CSS, for example `orcasm-hardware-hud { --accent: orange; }`. How
-events and decisions travel between your server and your page is up to you.
-[examples/my-app](examples/my-app/server.js) does it in about 100 lines. Protect that
-connection: whoever can send a decision can approve commands on your Mac.
-
-### What agents may do
-
-An agent can use only what its `capabilities` list. macOS enforces this with a
-sandbox (`sandbox-exec`), so it also holds for links and for programs that an agent
-starts. `.git` folders, Orcasm's own programs and the file that defines the team are never
-writable.
-
-- Each request for approval says what changed, which command would run, and what follows
-  if you approve or reject. If agents change more while you decide, you are asked again.
-- While the command of a gate runs, agents wait. It works on exactly what you have seen.
-- Programs that an agent leaves running are stopped after each command. One that detaches
-  itself on purpose can continue, but only inside the sandbox.
-- `allowNetwork` includes servers on your own Mac, but not Docker and other local sockets.
-- Changes are saved **before** a `HumanGateNode` asks you, and saying no does not
-  undo them. Use a project that is under version control.
-- The command of a `HumanGateNode` runs **without** a sandbox once you approve it.
-  It may run code that an agent wrote, so read the changes first.
-- The review lists the commands that agents with `allowExec` ran, but not the files that
-  those commands changed.
-- Small models make mistakes, and may say that they fixed something when they did not.
-
-### Several agents at once
-
-Equally urgent agents produce their tokens together. On an M3 with a 1.5B model, four
-agents finished about 2.8 times sooner than one by one, while each of them wrote more
-slowly than alone. Answers can differ slightly from those of an agent that runs alone,
-because the calculations are rounded differently.
-
-## Use it with OpenAI-compatible tools
-
-```bash
-npx orcasm serve
-```
-
-Then point the tool at this server:
-
-| Setting | Value |
-|---|---|
-| Base URL | `http://127.0.0.1:8080/v1` |
-| Model | `mlx-community/Qwen2.5-Coder-1.5B-Instruct-4bit` |
-| API key | any text |
-
-Supported: `/v1/models` and `/v1/chat/completions` with text messages, streaming,
-`max_tokens`, `temperature`, `top_p` and `stop`. Tool calling, images and JSON
-mode are not supported yet and return an error.
-
-Orcasm never downloads models by itself. To get one:
-
-```bash
-~/.cache/orcasm/venv/bin/hf download <model name>
-```
+> **Early development.** Expect changes between versions. Small models make mistakes, so keep
+> your project under version control, and read
+> [what agents may do](docs/guide.md#what-agents-may-do) before you let them change files.
 
 ## Development
 

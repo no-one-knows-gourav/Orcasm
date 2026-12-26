@@ -266,7 +266,7 @@ function gatePanels(graph, gate) {
 
 // --- One tool
 
-const ACTION_NAMES = { read: 'Read', list: 'List', write: 'Write', edit: 'Edit', unfinished: 'Unfinished', run: 'Run' };
+const ACTION_NAMES = { read: 'Read', list: 'List', write: 'Write', edit: 'Edit', unfinished: 'Unfinished', run: 'Run', open: 'Open', tool: 'Use' };
 
 function toolPanels(node, { kind, owner }) {
   const isGate = node.kind === 'human-gate';
@@ -285,13 +285,23 @@ function toolPanels(node, { kind, owner }) {
       When: isGate ? 'after you approve' : 'whenever the agent wants',
       Sandbox: isGate ? 'none, it has all of your permissions' : 'yes, with the permissions of the agent',
     }),
+    media: () => ({
+      'May open': node.modalities.join(', '),
+      From: 'the project folder, and what you attach',
+      Permission: 'comes with being able to take in media',
+    }),
+    tools: () => Object.fromEntries(node.tools.map(({ name, readOnly }) => [name, readOnly ? 'only looks things up' : 'can change things'])),
     network: () => ({
       'Used through': node.capabilities?.allowExec ? 'the commands of this agent' : 'nothing, because it cannot run commands',
       Limits: 'any address',
     }),
   };
   const measured = kind !== 'network';
-  const hint = !measured
+  const hint = kind === 'tools'
+    ? 'Tools are part of your program, so no sandbox limits them.'
+    : kind === 'media'
+    ? 'Hidden files, and files outside of the project, stay closed.'
+    : !measured
     ? 'Orcasm does not record what is sent over the network.'
     : isGate
       ? 'Nothing limits this command, so check what it runs before you approve.'
@@ -317,11 +327,11 @@ function toolPanels(node, { kind, owner }) {
       const points = uses.map(({ at }, i) => ({ at, value: i + 1 }));
       activityChart.update({ points: points.length ? [{ at: 0, value: 0 }, ...points] : [], duration: durationOf(state) });
       entries.update(
-        uses.map(({ action, target, ok, result, at }) => ({
+        uses.map(({ action, target, input, ok, result, at }) => ({
           kind: ok ? 'did' : 'failed',
           title: `${ACTION_NAMES[action] ?? action} ${target}`,
           side: `at ${formatSeconds(at)}`,
-          text: result,
+          text: input ? `${input}\n→ ${result}` : result,
         })),
       );
     },

@@ -1,10 +1,14 @@
 import { realpath } from 'node:fs/promises';
 import type { Graph } from '../graph/graph.js';
 import { watchMemoryPressure, type MemoryMonitor, type MemoryPressure } from '../system/memory-monitor.js';
+import { Chat, toGraph, type ChatAgentConfig, type ChatOptions } from '../chat/chat.js';
+import type { AgentNode } from '../graph/nodes.js';
+import { openMediaWithoutModels } from '../media/open-media.js';
 import type { ApprovalRequest } from './approval.js';
+import { checkAgents } from './diagnose-team.js';
 import type { SessionEvent, TimedEvent } from './events.js';
 import { createFakeEngine, ModelPool, modelsOf, type ModelChoice } from './model-pool.js';
-import type { RunResult } from './run-graph.js';
+import type { RunOptions, RunResult } from './run-graph.js';
 import { runWithEvents } from './run-with-events.js';
 
 const FAKE_TOKEN_DELAY_MS = 10;
@@ -23,6 +27,11 @@ export interface SiliconRuntimeOptions {
 export interface TeamRunOptions {
   /** The task, given to the first node of the graph. */
   prompt: string;
+  /**
+   * Images, recordings and videos, from anywhere on this Mac. Every agent with
+   * the right `modalities` receives them with its first message.
+   */
+  attachments?: string[];
   /**
    * Asks a person whether to go on. Needed for graphs with a human gate. Only
    * `true` means yes. Show the whole request: a yes may start a command
@@ -86,6 +95,7 @@ export class SiliconRuntime {
   /** Loads the models of these teams now. Otherwise the first run does it. */
   async initialize(...graphs: Graph[]): Promise<void> {
     this.#checkOpen();
+    if (!this.#options.fake) graphs.forEach(checkAgents);
     await this.#models.load(graphs.flatMap(modelsOf));
     this.#checkOpen();
     // Agents make room when the Mac runs low on memory.
@@ -101,7 +111,24 @@ export class SiliconRuntime {
   }
 
   /** Runs a team until all of its work is done. Throws if an agent fails. */
-  async run(graph: Graph, options: TeamRunOptions): Promise<RunResult> {
+  run(graph: Graph, options: TeamRunOptions): Promise<RunResult> {
+    return this.#run(graph, options, {});
+  }
+
+  /**
+   * Starts a conversation. With a team, with one agent, or with only the
+   * settings of one: `runtime.chat({ model, instructions })`. See `Chat`.
+   */
+  chat(who: Graph | AgentNode | ChatAgentConfig, options: ChatOptions = {}): Chat {
+    const graph = toGraph(who);
+    return new Chat(graph, options, (run, memory) => this.#run(graph, run, memory));
+  }
+
+  async #run(
+    graph: Graph,
+    options: TeamRunOptions,
+    memory: Pick<RunOptions, 'earlier' | 'onMessage'>,
+  ): Promise<RunResult> {
     this.#checkOpen();
     const { onApproval, folder = process.cwd(), protect = [], signal } = options;
     if (typeof options.prompt !== 'string' || options.prompt.trim() === '') {
@@ -112,17 +139,21 @@ export class SiliconRuntime {
       throw new Error(`${gate.name} asks a person to approve, so "onApproval" is needed`);
     }
 
-    // What a person approves must not change because of another team.
+    // What a person approves must not change because of another team. Teams
+    // that change nothing, such as most chats, are in nobody's way.
     const place = await realpath(folder);
-    if (this.#busyFolders.has(place)) {
+    const needsFolder = gate !== undefined || canChangeFiles(graph);
+    if (needsFolder && this.#busyFolders.has(place)) {
       throw new Error(`Another team is working in ${place}. Wait until it is done`);
     }
-    this.#busyFolders.add(place);
+    if (needsFolder) this.#busyFolders.add(place);
 
     let addToRun: ((event: SessionEvent) => void) | undefined;
     const run = this.initialize(graph).then(() =>
       runWithEvents(graph, {
         ...options,
+        ...memory,
+        openMedia: this.#options.fake ? openMediaWithoutModels : undefined,
         folder: place,
         // An agent could otherwise give itself more permissions.
         protect: [...protect, ...(process.argv[1] ? [process.argv[1]] : [])],
@@ -144,7 +175,7 @@ export class SiliconRuntime {
     } finally {
       this.#runs.delete(run);
       if (addToRun) this.#runsInProgress.delete(addToRun);
-      this.#busyFolders.delete(place);
+      if (needsFolder) this.#busyFolders.delete(place);
     }
   }
 
@@ -160,3 +191,12 @@ export class SiliconRuntime {
     if (this.#stop.signal.aborted) throw new Error('This runtime was closed');
   }
 }
+
+const canChangeFiles = (graph: Graph) =>
+  graph.nodes.some(
+    (node) =>
+      node.kind === 'agent' &&
+      (node.capabilities.fsWrite.length > 0 ||
+        node.capabilities.allowExec ||
+        node.tools.some(({ readOnly }) => !readOnly)), // it could do anything
+  );

@@ -87,7 +87,8 @@ function hideText(event: TimedEvent): TimedEvent {
       return { ...event, text: hidden(event.text) };
     case 'action': {
       const target = event.action === 'run' ? hidden(event.target) : event.target;
-      return { ...event, target, result: hidden(event.result) };
+      const input = event.input === undefined ? {} : { input: hidden(event.input) };
+      return { ...event, ...input, target, result: hidden(event.result) };
     }
     case 'gate': {
       const { request } = event;
@@ -102,6 +103,7 @@ function hideText(event: TimedEvent): TimedEvent {
           text: hidden(request.text),
           command: request.command === null ? null : hidden(request.command),
           commandsRun: request.commandsRun.map(hideCommand),
+          toolsUsed: request.toolsUsed.map((use) => ({ ...use, input: hidden(use.input) })),
           scripts: request.scripts.map(hideCommand),
           changes: request.changes.map(({ path, before, after }) => ({
             path,

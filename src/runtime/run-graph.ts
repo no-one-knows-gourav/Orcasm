@@ -7,12 +7,18 @@ import {
 import type { Edge, Graph } from '../graph/graph.js';
 import type { AgentNode, GraphNode, HumanGateNode } from '../graph/nodes.js';
 import type { TaskRunner, TaskState } from '../scheduler/scheduler.js';
-import { resolve } from 'node:path';
+import { statSync } from 'node:fs';
+import { basename, resolve } from 'node:path';
+import { describeMedia, modalityOf, type Modality, type OpenedMedia } from '../media/media.js';
+import { openMedia, type MediaOpener } from '../media/open-media.js';
+import { copyProjectMedia, withTemporaryFolder } from '../media/project-file.js';
 import { resolveAccess, type Access } from '../security/sandbox.js';
 import { runProcess } from '../system/run-process.js';
 import {
+  chooseTool,
   describeActions,
   findMentionedFiles,
+  findMentionedMedia,
   findMissingReads,
   parseActions,
   runAction,
@@ -21,7 +27,7 @@ import {
   type ActionResult,
   type FileChange,
 } from '../tools/actions.js';
-import { describeApproval, type ApprovalRequest, type CommandRun } from './approval.js';
+import { describeApproval, type ApprovalRequest, type CommandRun, type ToolUse } from './approval.js';
 
 // Agents should be reliable rather than creative.
 const TEMPERATURE = 0.1;
@@ -39,8 +45,17 @@ export type RunEvent =
       promptTokens: number;
       completionTokens: number;
     }
-  /** An agent used a file or ran a command, or a gate ran its command. */
-  | { type: 'action'; node: string; action: string; target: string; ok: boolean; result: string }
+  /** An agent used a file, a tool or a command, or a gate ran its command. */
+  | {
+      type: 'action';
+      node: string;
+      action: string;
+      target: string;
+      /** What a tool was given. */
+      input?: string;
+      ok: boolean;
+      result: string;
+    }
   | { type: 'message'; from: string; to: string; channel: Edge['channel']; text: string };
 
 export interface RunOptions {
@@ -48,6 +63,14 @@ export interface RunOptions {
   scheduler: TaskRunner;
   /** The task, given to the graph's first node. */
   prompt: string;
+  /** Images, recordings and videos for the agents that can take them in. */
+  attachments?: string[];
+  /** What was said before this run, by the name of the agent. */
+  earlier?: Readonly<Record<string, readonly ChatMessage[]>>;
+  /** Called with everything that has to be remembered for `earlier`. */
+  onMessage?: (node: string, message: ChatMessage) => void;
+  /** Replaced for trying a team without models. */
+  openMedia?: MediaOpener;
   /**
    * Asks a person to approve. Resolves to the text to pass on, or to null if
    * the person rejected it. If the gate has a command, it then runs WITHOUT a
@@ -93,6 +116,7 @@ export interface RunResult {
 export async function runGraph(graph: Graph, options: RunOptions): Promise<RunResult> {
   const { scheduler, onGate, onEvent = () => {}, maxTurns = 10 } = options;
   const { folder = process.cwd(), maxStepsPerTurn = 8, protect = [] } = options;
+  const attachments = checkAttachments(graph, options.attachments ?? [], folder);
   const accessOf = await resolveAccessOf(graph, folder, protect);
 
   // Aborted by the caller, or by us when a node fails.
@@ -105,10 +129,12 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
   // What agents did since a person last approved.
   const unapproved = new Map<string, FileChange>(); // by path
   const unapprovedCommands = new Set<CommandRun>();
+  const unapprovedTools = new Set<ToolUse>();
   // While the command of a gate runs, agents may not touch anything. It has to
   // run on exactly what the person has seen.
   let gateCommand: PromiseWithResolvers<void> | null = null;
   const actionsInProgress = new Set<Promise<unknown>>();
+  const openedFiles = new Map<string, Promise<OpenedMedia>>();
   const turns: Turn[] = [];
   let turnsStarted = 0;
   let reason: RunResult['reason'] = 'complete';
@@ -160,31 +186,63 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
 
   async function askAgent(node: AgentNode, text: string): Promise<string> {
     // The model remembers nothing between turns, so we send everything again.
-    const conversation = conversations.get(node) ?? startConversation(node);
+    const isFirstTurn = !conversations.has(node);
+    const conversation =
+      conversations.get(node) ?? startConversation(node, options.earlier?.[node.name]);
     conversations.set(node, conversation);
-    const turnStart = conversation.push({ role: 'user', content: text }) - 1;
-    const memory = { conversation, turnStart };
+    const add = (...messages: ChatMessage[]) => {
+      conversation.push(...messages);
+      for (const message of messages) options.onMessage?.(node.name, message);
+    };
     const seen = seenFiles.get(node) ?? new Set();
     seenFiles.set(node, seen);
 
-    const { capabilities, resources } = node;
-    const canAct = describeActions(capabilities) !== null;
-    const context = {
+    const { capabilities, modalities, tools, resources } = node;
+    const canAct = describeActions(capabilities, modalities, tools) !== null;
+    const canChange = capabilities.fsWrite.length > 0 || capabilities.allowExec || tools.length > 0;
+    const afterMedia = canChange ? 'Now do the task.' : 'Now answer without any tags.';
+    const context: ActionContext = {
       folder,
+      agent: node.name,
       capabilities,
+      modalities,
+      tools,
+      openMedia: (target) => openProjectMedia(node, target),
       access: accessOf.get(node),
       signal,
+      toolsUsed: new Set(),
       seenFiles: seen,
       // A token is about 4 bytes, so this is at most half of the context.
       maxOutputBytes: Math.min(64 * 1024, resources.maxContextTokens * 2),
     };
+
+    // Files that the person attached or mentions are part of the message.
+    const media = isFirstTurn ? await openAttachments(node) : [];
+    media.push(...(await perform(node, findMentionedMedia(text, context), context)));
+    const opened = media.filter(({ result }) => result.ok);
+    const turnStart = conversation.length;
+    if (opened.length > 0 && canAct) {
+      // As if the agent had asked for them. Small models otherwise try to open
+      // again what they see already.
+      const tags = opened.map(({ action }) => `<open path="${action.target}"/>`);
+      add(
+        { role: 'user', content: text },
+        { role: 'assistant', content: tags.join('\n') },
+        createMessage(opened, context.maxOutputBytes, afterMedia),
+      );
+    } else {
+      const message = createMessage(opened, context.maxOutputBytes);
+      const content = [message.content, text].filter(Boolean).join('\n\n');
+      add({ ...message, content });
+    }
+    const memory = { conversation, turnStart };
 
     if (capabilities.fsRead.length > 0) {
       // A token is about 4 bytes, so this is at most a quarter of the context.
       const mentioned = findMentionedFiles(text, context, resources.maxContextTokens);
       const reads = await perform(node, mentioned, context);
       const allowed = reads.filter(({ result }) => result.ok);
-      if (allowed.length > 0) addReads(conversation, allowed);
+      if (allowed.length > 0) add(...describeReads(allowed));
     }
 
     // The agent answers, we do what it asked for, it sees the results and
@@ -193,7 +251,7 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
       const answer = await answerWithinLimit(node, memory, seen);
       const actions = canAct ? parseActions(answer) : [];
       if (actions.length === 0 || step > maxStepsPerTurn || signal.aborted) {
-        conversation.push({ role: 'assistant', content: answer });
+        add({ role: 'assistant', content: answer });
         return answer;
       }
 
@@ -202,15 +260,58 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
       // more often this way than after an error.
       const missingReads = await findMissingReads(actions, context);
       if (missingReads.length > 0) {
-        addReads(conversation, await perform(node, missingReads, context));
+        add(...describeReads(await perform(node, missingReads, context)));
       } else {
         const outcomes = await perform(node, actions, context);
-        conversation.push(
+        add(
           { role: 'assistant', content: answer },
-          { role: 'user', content: describeOutcomes(outcomes) },
+          createMessage(outcomes, context.maxOutputBytes, afterMedia),
         );
       }
     }
+  }
+
+  /** Agents may open these wherever they are, because a person chose them. */
+  async function openAttachments(node: AgentNode): Promise<Outcome[]> {
+    const outcomes: Outcome[] = [];
+    for (const { path, name, modality } of attachments) {
+      if (!node.modalities.includes(modality)) continue;
+      const media = await openOnce(path, node.transcriber, () =>
+        (options.openMedia ?? openMedia)(path, { transcriber: node.transcriber, signal }),
+      ).catch((error: Error) => {
+        throw new Error(`Could not open ${name}: ${error.message}`, { cause: error });
+      });
+      const action: Action = { type: 'open', target: name };
+      const result = { ok: true, text: describeMedia(name, media, 1), media };
+      outcomes.push({ action, result });
+      report({ type: 'action', node: node.name, action: 'open', target: name, ok: true, result: result.text });
+    }
+    return outcomes;
+  }
+
+  function openProjectMedia(node: AgentNode, target: string): Promise<OpenedMedia> {
+    return openOnce(resolve(folder, target), node.transcriber, () =>
+      withTemporaryFolder(async (temporary) => {
+        const copy = await copyProjectMedia(folder, target, node.modalities, temporary);
+        return (options.openMedia ?? openMedia)(copy, { transcriber: node.transcriber, signal });
+      }),
+    );
+  }
+
+  /** Several agents may need the same file, and listening takes time. */
+  function openOnce(
+    path: string,
+    transcriber: string,
+    open: () => Promise<OpenedMedia>,
+  ): Promise<OpenedMedia> {
+    const info = statSync(path, { throwIfNoEntry: false });
+    const key = JSON.stringify([path, info?.ino, info?.mtimeMs, info?.size, transcriber]);
+    const known = openedFiles.get(key);
+    if (known) return known;
+    const opened = open();
+    openedFiles.set(key, opened);
+    opened.catch(() => openedFiles.delete(key));
+    return opened;
   }
 
   async function perform(
@@ -225,6 +326,12 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
       if (action.type === 'run' && context.capabilities.allowExec) {
         unapprovedCommands.add({ node: node.name, command: action.target });
       }
+      if (action.type === 'tool') {
+        const tool = chooseTool(action, context);
+        if (typeof tool !== 'string' && !tool.readOnly) {
+          unapprovedTools.add({ node: node.name, tool: tool.name, input: action.input });
+        }
+      }
       while (gateCommand) await gateCommand.promise;
       const running = runAction(action, context).then((result) => {
         if (result.change) rememberChange(result.change, context.seenFiles);
@@ -238,6 +345,7 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
         node: node.name,
         action: action.type,
         target: action.target,
+        ...(action.type === 'tool' ? { input: action.input } : {}),
         ok: result.ok,
         result: result.text,
       });
@@ -294,6 +402,7 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
         maxTokens: options.maxTokensPerTurn,
         temperature: TEMPERATURE,
       }),
+      messages: [...conversation], // with images
       maxContextTokens: node.resources.maxContextTokens,
       target: node.engine,
       model: node.model,
@@ -329,6 +438,7 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
       for (let askedAgain = false; ; askedAgain = true) {
         const changes = [...unapproved.values()];
         const commandsRun = [...unapprovedCommands];
+        const toolsUsed = [...unapprovedTools];
         const request = describeApproval({
           graph,
           gate,
@@ -336,6 +446,7 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
           text,
           changes,
           commandsRun,
+          toolsUsed,
           folder,
           askedAgain,
         });
@@ -350,10 +461,12 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
           // A yes counts only for what the person has seen.
           const sawEverything =
             [...unapproved.values()].every((change) => changes.includes(change)) &&
-            [...unapprovedCommands].every((run) => commandsRun.includes(run));
+            [...unapprovedCommands].every((run) => commandsRun.includes(run)) &&
+            [...unapprovedTools].every((use) => toolsUsed.includes(use));
           if (!sawEverything) continue;
           unapproved.clear();
           unapprovedCommands.clear();
+          unapprovedTools.clear();
           return gate.command === null ? answer : await runGateCommand(gate, gate.command);
         } finally {
           gateCommand = null;
@@ -412,27 +525,71 @@ interface Outcome {
   result: ActionResult;
 }
 
-function describeOutcomes(outcomes: Outcome[]): string {
-  return outcomes
-    .map(({ action: { type, target }, result }) => {
-      return `${result.ok ? 'Result' : 'ERROR'} of ${type} "${target}":\n${result.text}`;
-    })
-    .join('\n\n');
+/** Puts results into a message, together with the images that they contain. */
+function createMessage(outcomes: Outcome[], maxLength?: number, afterMedia = ''): ChatMessage {
+  const images: string[] = [];
+  const texts = outcomes.map(({ action, result }) => {
+    if (result.media) {
+      const text = describeMedia(action.target, result.media, images.length + 1, maxLength);
+      images.push(...result.media.images);
+      return text;
+    }
+    const name = action.type === 'tool' ? 'the tool' : action.type;
+    return `${result.ok ? 'Result' : 'ERROR'} of ${name} "${action.target}":\n${result.text}${result.note ? `\n${result.note}` : ''}`;
+  });
+  if (afterMedia && outcomes.some(({ result }) => result.media)) texts.push(afterMedia);
+  const content = texts.join('\n\n');
+  return { role: 'user', content, ...(images.length > 0 ? { images } : {}) };
 }
 
-/** Adds files to a conversation as if the agent had asked to read them. */
-function addReads(conversation: ChatMessage[], outcomes: Outcome[]): void {
+/** Files, as if the agent had asked to read them. */
+function describeReads(outcomes: Outcome[]): ChatMessage[] {
   const tags = outcomes.map(({ action }) => `<read path="${action.target}"/>`);
-  conversation.push(
-    { role: 'assistant', content: tags.join('\n') },
-    { role: 'user', content: describeOutcomes(outcomes) },
-  );
+  return [{ role: 'assistant', content: tags.join('\n') }, createMessage(outcomes)];
 }
 
-function startConversation(node: AgentNode): ChatMessage[] {
-  const parts = [node.instructions, describeActions(node.capabilities)];
-  const content = parts.filter(Boolean).join('\n\n');
-  return content ? [{ role: 'system', content }] : [];
+function startConversation(
+  node: AgentNode,
+  earlier: readonly ChatMessage[] = [],
+): ChatMessage[] {
+  const actions = describeActions(node.capabilities, node.modalities, node.tools);
+  const content = [node.instructions, actions].filter(Boolean).join('\n\n');
+  // The model says exactly what fits. But a very long history would take many
+  // attempts, so leave out what cannot fit anyway: a token is rarely longer
+  // than 8 characters. A question and its answer belong together.
+  let first = earlier.length;
+  let space = node.resources.maxContextTokens * 8;
+  while (first >= 2) {
+    space -= earlier[first - 1]!.content.length + earlier[first - 2]!.content.length;
+    if (space < 0) break;
+    first -= 2;
+  }
+  return [...(content ? [{ role: 'system' as const, content }] : []), ...earlier.slice(first)];
+}
+
+interface Attachment {
+  path: string;
+  name: string;
+  modality: Modality;
+}
+
+/** Throws if a file does not exist, or if nobody in the team could use it. */
+function checkAttachments(graph: Graph, paths: string[], folder: string): Attachment[] {
+  return paths.map((given) => {
+    const path = resolve(folder, given);
+    const modality = modalityOf(path);
+    if (!statSync(path, { throwIfNoEntry: false })?.isFile()) {
+      throw new Error(`The attachment ${given} does not exist`);
+    }
+    if (!modality) throw new Error(`The attachment ${given} is not an image, recording or video`);
+    const canUse = graph.nodes.some(
+      (node) => node.kind === 'agent' && node.modalities.includes(modality),
+    );
+    if (!canUse) {
+      throw new Error(`No agent can use ${given}. Give one of them modalities: ['${modality}']`);
+    }
+    return { path, name: basename(path), modality };
+  });
 }
 
 /** Finds out where all permissions lead, before any agent can change that. */

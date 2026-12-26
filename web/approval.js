@@ -6,7 +6,7 @@ import { create, createFold } from './dom.js';
  * nodes follow, and `decide` is called with true or false.
  */
 export function createApproval({ request }, continues, decide) {
-  const { message, from, text, changes, commandsRun, command, scripts } = request;
+  const { message, from, text, changes, commandsRun, toolsUsed = [], command, scripts } = request;
   const element = create('section', 'gate');
   const heading = (title) => element.append(create('h3', '', title));
   const createList = (lines, className = '') =>
@@ -35,6 +35,10 @@ export function createApproval({ request }, continues, decide) {
   if (commandsRun.length) {
     heading('Commands that agents ran');
     list(commandsRun.map((run) => `${run.node}: ${run.command}`), 'code');
+  }
+  if (toolsUsed.length) {
+    heading('Tools that agents used');
+    list(toolsUsed.map((use) => `${use.node}: ${use.tool} ${use.input}`.trim()), 'code');
   }
   if (command !== null) {
     heading('Command');

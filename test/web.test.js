@@ -86,7 +86,7 @@ test('the floor plan gives every permission its own tool, and nothing overlaps',
   });
   const plan = arrange({
     nodes: [
-      agent('a', { fsRead: ['.'], allowExec: true, allowNetwork: true }),
+      { ...agent('a', { fsRead: ['.'], allowExec: true, allowNetwork: true }), modalities: ['image'], tools: [{ name: 't' }] },
       { kind: 'human-gate', name: 'g', command: 'x' },
       agent('b'),
       agent('c', { fsWrite: ['.'] }),
@@ -97,6 +97,8 @@ test('the floor plan gives every permission its own tool, and nothing overlaps',
     'a/files',
     'a/commands',
     'a/network',
+    'a/media',
+    'a/tools',
     'g/commands',
     'c/files',
   ]);
@@ -179,9 +181,13 @@ test('the Markdown of models, also while it is still being written', () => {
 test('a permission that has no effect is shown as blocked, and one without a sandbox stands out', () => {
   const capabilities = { fsRead: ['src'], fsWrite: [], allowExec: false, allowNetwork: true };
   const levels = (node) => permissionsOf(node).map(({ level }) => level);
-  assert.deepEqual(levels({ kind: 'agent', capabilities }), ['allowed', 'blocked', 'blocked', 'blocked']);
-  assert.deepEqual(levels({ kind: 'human-gate', command: null }), Array(4).fill('blocked'));
-  assert.deepEqual(levels({ kind: 'human-gate', command: 'x' }).slice(2), ['unlimited', 'unlimited']);
+  assert.deepEqual(levels({ kind: 'agent', capabilities }), ['allowed', 'blocked', 'blocked', 'blocked', 'blocked', 'blocked']);
+  const tools = [{ name: 'look', readOnly: true }];
+  assert.deepEqual(levels({ kind: 'agent', capabilities, modalities: ['image'], tools }).slice(2, 4), ['allowed', 'allowed']);
+  tools.push({ name: 'speak', readOnly: false });
+  assert.equal(levels({ kind: 'agent', capabilities, tools })[3], 'unlimited');
+  assert.deepEqual(levels({ kind: 'human-gate', command: null }), Array(6).fill('blocked'));
+  assert.deepEqual(levels({ kind: 'human-gate', command: 'x' }).slice(4), ['unlimited', 'unlimited']);
 });
 
 test('the conversation of the team shows every text once, in order', () => {

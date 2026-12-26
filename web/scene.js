@@ -11,7 +11,7 @@ const CHANNEL_LABELS = {
   EXEC_STDOUT_PIPE: 'output',
   DIAGNOSTIC_REPORT: 'findings',
 };
-export const TOOL_NAMES = { files: 'Files', commands: 'Commands', network: 'Network' };
+export const TOOL_NAMES = { files: 'Files', commands: 'Commands', network: 'Network', media: 'Media', tools: 'Tools' };
 const CARD = { width: 236, height: 72, bottom: -88 };
 const PAD_HALF = 1.1;
 const RECENT_MS = 700; // how long a tool stays lit after it was used
@@ -200,7 +200,7 @@ export function createScene({ graph, viewport, onSelect, onTask }) {
 }
 
 export function toolOf({ action }) {
-  return action === 'run' ? 'commands' : 'files';
+  return { run: 'commands', open: 'media', tool: 'tools' }[action] ?? 'files';
 }
 
 /** The small sign above a node. */

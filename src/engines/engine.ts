@@ -10,6 +10,8 @@ export type GenerationRequest = {
   temperature: number;
   /** Only consider the likeliest tokens that together reach this share. */
   topP: number;
+  /** Fail instead of using more context than this. Default: the model's limit. */
+  maxContextTokens?: number;
 };
 
 export type GenerationEvent =
@@ -28,6 +30,9 @@ export interface Engine {
    * Yields any number of "token" events, then exactly one "done" event.
    * When `signal` is aborted, it stops at the next token boundary and still
    * yields "done". Failures are thrown.
+   *
+   * Work happens only while the caller waits for the next event. Not asking
+   * for one pauses the generation, and others can run in the meantime.
    */
   generate(
     request: GenerationRequest,

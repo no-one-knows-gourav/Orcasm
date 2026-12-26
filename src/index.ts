@@ -16,5 +16,6 @@ export {
   type GraphNode,
   type HumanGateConfig,
 } from './graph/nodes.js';
+export { type Priority } from './scheduler/priority.js';
 export { isAppleSilicon } from './system/platform.js';
 export { VERSION } from './version.js';

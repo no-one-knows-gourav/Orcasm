@@ -18,7 +18,7 @@ async function run(content, signal = never) {
   let text = '';
   for await (const event of engine.generate(ask(content), signal)) {
     if (event.type === 'token') text += event.text;
-    else return { text, reason: event.reason, pid: event.promptTokens };
+    else return { text, reason: event.reason, pid: event.promptTokens, open: event.completionTokens };
   }
 }
 
@@ -40,17 +40,26 @@ test('aborting ends with "cancelled" and the next request is clean', async () =>
 test('leaving the loop early does not leak tokens into the next request', async () => {
   create();
   for await (const _ of engine.generate(ask('endless'), never)) break;
-  assert.equal((await run('a')).text, 'a0 a1 a2 ');
+  const next = await run('a');
+  assert.equal(next.text, 'a0 a1 a2 ');
+  assert.equal(next.open, 0, 'the abandoned one was closed in the worker');
 });
 
-test('a request cancelled while waiting in line never starts', async () => {
+test('a paused generation continues where it stopped', async () => {
   create();
-  const controller = new AbortController();
-  const first = run('a');
-  const second = run('b', controller.signal);
-  controller.abort();
-  assert.equal((await first).reason, 'stop');
-  assert.deepEqual(await second, { text: '', reason: 'cancelled', pid: 0 });
+  const paused = engine.generate(ask('a'), never);
+  assert.equal((await paused.next()).value.text, 'a0 ');
+  assert.equal((await run('b')).text, 'b0 b1 b2 ');
+  assert.equal((await paused.next()).value.text, 'a1 ');
+  await paused.return();
+});
+
+test('a crash also fails generations that were paused', async () => {
+  create();
+  const paused = engine.generate(ask('a'), never);
+  await paused.next();
+  await assert.rejects(run('crash'));
+  await assert.rejects(paused.next(), /stopped/);
 });
 
 test('after a crash, the reason is reported and a new process starts', async () => {

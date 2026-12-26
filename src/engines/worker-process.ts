@@ -8,6 +8,7 @@ import {
 
 const KILL_AFTER_MS = 3_000;
 const ERROR_OUTPUT_LENGTH = 2_000;
+const STARTUP_ID = 0; // the worker's first message, sent once it has loaded
 
 /**
  * One running worker program. We write messages to its standard input and
@@ -20,58 +21,57 @@ export class WorkerProcess {
   usable = true;
 
   readonly #child: ChildProcessWithoutNullStreams;
-  readonly #messages: AsyncGenerator<Message>;
   readonly #exited: Promise<void>;
+  // Who is waiting for a reply, by generation id.
+  readonly #waiting = new Map<number, PromiseWithResolvers<Message>>();
   #errorOutput = '';
-  #lastId = 0;
+  #lastId = STARTUP_ID;
 
   constructor([program, ...args]: [string, ...string[]]) {
     this.#child = spawn(program, args, {
       // Never contact the internet: only use models that are already here.
       env: { ...process.env, HF_HUB_OFFLINE: '1' },
     });
-    this.#messages = readMessages(this.#child.stdout);
     this.#exited = new Promise((resolve) => this.#child.on('close', () => resolve()));
 
     this.#child.stderr.setEncoding('utf8').on('data', (text: string) => {
       this.#errorOutput = (this.#errorOutput + text).slice(-ERROR_OUTPUT_LENGTH);
     });
     // Error listeners, so that a missing program or a dead worker cannot
-    // crash us. #next() notices the ended output and reports the problem.
+    // crash us. #readReplies() notices the ended output and reports it.
     this.#child.on('error', (error) => (this.#errorOutput += error.message));
     this.#child.stdin.on('error', () => {});
 
     this.ready = this.#waitUntilReady();
     this.ready.catch(() => {}); // whoever awaits `ready` still gets the error
+    void this.#readReplies();
   }
 
-  /** Only one generation may run at a time. */
+  /** Several generations may be open. Each works only when asked for more. */
   async *generate(
     request: GenerationRequest,
     signal: AbortSignal,
   ): AsyncGenerator<GenerationEvent> {
-    // The id lets the worker ignore a cancel that arrives after the end.
     const id = ++this.#lastId;
     const cancel = () => this.#send({ type: 'cancel', id });
 
-    this.#send({ type: 'generate', id, ...request });
+    this.#send({ type: 'start', id, ...request });
     signal.addEventListener('abort', cancel);
     if (signal.aborted) cancel();
 
     let finished = false;
     try {
       while (!finished) {
-        const message = await this.#next();
-        finished = message.type !== 'token';
-        yield toEvent(message);
+        const reply = await this.#askForNext(id);
+        finished = reply.type !== 'token';
+        yield toEvent(reply);
       }
     } finally {
       signal.removeEventListener('abort', cancel);
-      // The caller left early. Stop the worker and skip what it still sends,
-      // so that the next request does not receive leftovers.
+      // The caller left early, so let the worker free the memory.
       if (!finished && this.usable) {
         cancel();
-        await this.#skipToEnd();
+        await this.#askForNext(id).catch(() => {});
       }
     }
   }
@@ -85,40 +85,54 @@ export class WorkerProcess {
   }
 
   async #waitUntilReady(): Promise<void> {
-    const message = await this.#next();
+    const message = await this.#replyTo(STARTUP_ID);
     if (message.type === 'ready') return;
     await this.close();
     throw new Error(String(message.message));
   }
 
-  async #skipToEnd(): Promise<void> {
-    try {
-      while ((await this.#next()).type === 'token');
-    } catch {
-      // The worker died. The next request will start a new one.
-    }
+  #askForNext(id: number): Promise<Message> {
+    const reply = this.#replyTo(id);
+    this.#send({ type: 'next', id });
+    return reply;
+  }
+
+  #replyTo(id: number): Promise<Message> {
+    if (!this.usable) return Promise.reject(this.#stoppedError());
+    const waiting = Promise.withResolvers<Message>();
+    this.#waiting.set(id, waiting);
+    return waiting.promise;
   }
 
   #send(message: Message): void {
     if (this.usable) this.#child.stdin.write(encodeMessage(message));
   }
 
-  async #next(): Promise<Message> {
-    let problem = '';
+  /** Hands each reply to whoever waits for it, until the process ends. */
+  async #readReplies(): Promise<void> {
     try {
-      const { done, value } = await this.#messages.next();
-      if (!done) return value;
+      for await (const message of readMessages(this.#child.stdout)) {
+        const id = message.id as number;
+        const waiting = this.#waiting.get(id);
+        this.#waiting.delete(id);
+        waiting?.resolve(message);
+      }
     } catch (error) {
-      problem = String(error);
+      this.#errorOutput += String(error);
     }
     this.usable = false;
     this.#child.kill();
     await this.#exited;
-    throw new Error(`Model process stopped. ${problem}${this.#errorOutput}`.trim());
+    for (const { reject } of this.#waiting.values()) reject(this.#stoppedError());
+    this.#waiting.clear();
+  }
+
+  #stoppedError(): Error {
+    return new Error(`Model process stopped. ${this.#errorOutput}`.trim());
   }
 }
 
-function toEvent(message: Message): GenerationEvent {
+function toEvent({ id, ...message }: Message): GenerationEvent {
   if (message.type === 'error') {
     const text = String(message.message);
     throw message.invalidRequest ? new InvalidRequestError(text) : new Error(text);

@@ -48,6 +48,7 @@ test('mistakes in a node are reported with its name', () => {
   const cases = [
     [() => agent('My Agent'), /Invalid node name/],
     [() => agent('a', { engine: 'gpu' }), /"a": engine must be one of/],
+    [() => agent('a', { priority: 'urgent' }), /priority must be one of/],
     [() => agent('a', { model: ' ' }), /"a": model/],
     [() => agent('a', { resources: { softCapMB: 1 } }), /must be a MemoryBudget/],
     [() => agent('a', { capabilities: { allowExec: 'false' } }), /allowExec must be true or false/],

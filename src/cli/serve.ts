@@ -1,6 +1,7 @@
 import { parseArgs } from 'node:util';
 import { MlxEngine } from '../engines/mlx-engine.js';
 import { startOpenAIServer } from '../http/openai-server.js';
+import { Scheduler } from '../scheduler/scheduler.js';
 import { onShutdown } from './shutdown.js';
 
 const DEFAULT_MODEL = 'mlx-community/Qwen2.5-Coder-1.5B-Instruct-4bit';
@@ -27,7 +28,7 @@ export async function serve(args: string[]): Promise<void> {
   await engine.start();
 
   const server = await startOpenAIServer({
-    engine,
+    engine: new Scheduler(engine),
     modelId: values.model,
     port,
     onError: (error) => console.error('Request failed:', error),

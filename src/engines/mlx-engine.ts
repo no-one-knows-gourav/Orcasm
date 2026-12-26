@@ -17,13 +17,13 @@ export interface MlxEngineOptions {
 /**
  * Runs a real model in a separate Python process.
  *
- * The model handles one request at a time, so others wait in line. If the
- * process crashes, that request fails and the next one starts a new process.
+ * If the process crashes, the open requests fail and the next one starts a new
+ * process. Requests made at the same time take turns, token by token. Put a
+ * Scheduler in front to decide who goes first.
  */
 export class MlxEngine implements Engine {
   readonly #command: [string, ...string[]];
   #worker: WorkerProcess | null = null;
-  #lastInLine: Promise<void> = Promise.resolve();
   #closed = false;
 
   constructor({ model, command }: MlxEngineOptions) {
@@ -39,17 +39,8 @@ export class MlxEngine implements Engine {
     request: GenerationRequest,
     signal: AbortSignal,
   ): AsyncGenerator<GenerationEvent> {
-    const leaveLine = await this.#waitInLine();
-    try {
-      if (signal.aborted) {
-        yield { type: 'done', reason: 'cancelled', promptTokens: 0, completionTokens: 0 };
-        return;
-      }
-      const worker = await this.#readyWorker();
-      yield* worker.generate(request, signal);
-    } finally {
-      leaveLine();
-    }
+    const worker = await this.#readyWorker();
+    yield* worker.generate(request, signal);
   }
 
   async close(): Promise<void> {
@@ -63,14 +54,5 @@ export class MlxEngine implements Engine {
     const worker = this.#worker;
     await worker.ready;
     return worker;
-  }
-
-  // Each caller waits for the promise of the caller before it.
-  async #waitInLine(): Promise<() => void> {
-    const previous = this.#lastInLine;
-    const { promise, resolve } = Promise.withResolvers<void>();
-    this.#lastInLine = promise;
-    await previous;
-    return resolve;
   }
 }

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { createRequest, InvalidRequestError } from '../dist/engines/engine.js';
 import { MlxEngine } from '../dist/engines/mlx-engine.js';
+import { Scheduler } from '../dist/scheduler/scheduler.js';
 import { VENV_FOLDER } from '../dist/system/paths.js';
 
 const model = 'mlx-community/Qwen2.5-Coder-1.5B-Instruct-4bit';
@@ -55,6 +56,36 @@ describe('real model', { skip: !installed && 'model is not installed' }, () => {
     assert.equal(result.reason, 'cancelled');
     assert.ok(result.completionTokens < 50);
     assert.match((await run('Say the word hello.')).text, /hello/i);
+  });
+
+  test('an interrupted answer is identical to an uninterrupted one', async () => {
+    const scheduler = new Scheduler(engine);
+    const signal = new AbortController().signal;
+    const order = [];
+    const start = async (name, content, priority, onToken = () => {}) => {
+      const request = createRequest({
+        messages: [{ role: 'user', content }],
+        temperature: 0,
+        maxTokens: 60,
+      });
+      let text = '';
+      for await (const event of scheduler.generate(request, signal, { priority })) {
+        if (event.type === 'token') text += event.text;
+        order.push(name);
+        onToken();
+      }
+      return text;
+    };
+    const question = 'Explain photosynthesis.';
+    const expected = await start('alone', question, 'background');
+
+    let urgent;
+    const interrupted = await start('slow', question, 'background', () => {
+      urgent ??= start('urgent', 'Say hello.', 'critical');
+    });
+    await urgent;
+    assert.equal(interrupted, expected);
+    assert.ok(order.lastIndexOf('urgent') < order.lastIndexOf('slow'));
   });
 
   test('rejects a prompt that is longer than the model allows', async () => {

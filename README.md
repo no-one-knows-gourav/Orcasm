@@ -27,8 +27,9 @@ export const team = defineGraph('my-team', (g) => {
 });
 ```
 
-Graphs are checked when they are defined, but cannot be run yet, and
-capabilities are not enforced yet. See `examples/coding-team.js` for a larger one.
+Graphs are checked when they are defined. Running them is not part of the public
+API yet; `node examples/run-team.js` shows it working. Agents only exchange text
+for now: they cannot use files, and capabilities are not enforced yet.
 
 ## Use it with OpenAI-compatible tools
 

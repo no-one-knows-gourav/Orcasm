@@ -1,3 +1,4 @@
+import { PRIORITIES, type Priority } from '../scheduler/priority.js';
 import { MemoryBudget } from './memory-budget.js';
 
 const ENGINES = ['metal-gpu', 'ane-coreml', 'cpu-efficiency'] as const;
@@ -24,6 +25,8 @@ export interface AgentConfig {
   /** Tells the model what its job is. */
   instructions?: string;
   capabilities?: Capabilities;
+  /** Who goes first when several agents want to run. Default: interactive. */
+  priority?: Priority;
   resources: MemoryBudget;
 }
 
@@ -35,6 +38,7 @@ export class AgentNode {
   readonly model: string;
   readonly instructions: string;
   readonly capabilities: Readonly<Required<Capabilities>>;
+  readonly priority: Priority;
   readonly resources: MemoryBudget;
 
   constructor(name: string, config: AgentConfig) {
@@ -46,6 +50,10 @@ export class AgentNode {
     if (!(config.resources instanceof MemoryBudget)) {
       throw new Error(`${where}: resources must be a MemoryBudget`);
     }
+    const priority = config.priority ?? 'interactive';
+    if (!PRIORITIES.includes(priority)) {
+      throw new Error(`${where}: priority must be one of ${PRIORITIES.join(', ')}`);
+    }
     checkText(config.model, `${where}: model`);
 
     this.name = name;
@@ -53,6 +61,7 @@ export class AgentNode {
     this.model = config.model;
     this.instructions = config.instructions ?? '';
     this.capabilities = completeCapabilities(config.capabilities ?? {}, where);
+    this.priority = priority;
     this.resources = config.resources;
     Object.freeze(this);
   }

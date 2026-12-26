@@ -1,4 +1,5 @@
 import { totalmem } from 'node:os';
+import { findPython } from './paths.js';
 import { isAppleSilicon } from './platform.js';
 import { runCommand } from './run-command.js';
 
@@ -39,7 +40,7 @@ print(json.dumps({
 `;
 
 async function inspectPython(): Promise<PythonInfo | null> {
-  const output = await runCommand('python3', ['-c', PYTHON_SCRIPT]);
+  const output = await runCommand(findPython(), ['-c', PYTHON_SCRIPT]);
   return output === null ? null : (JSON.parse(output) as PythonInfo);
 }
 

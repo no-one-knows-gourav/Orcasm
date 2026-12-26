@@ -24,13 +24,14 @@
     "orcasm": "./dist/cli/index.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "python"
   ],
   "scripts": {
     "clean": "rm -rf dist",
     "build": "npm run clean && tsc",
     "prepack": "npm run build",
-    "test": "npm run build && node --test"
+    "test": "npm run build && node --test \"test/*.test.js\""
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

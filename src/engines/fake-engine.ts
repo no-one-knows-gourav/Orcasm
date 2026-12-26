@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { Engine } from './engine.js';
+import type { Engine, GenerationEvent, GenerationRequest } from './engine.js';
 
-/** Repeats the prompt word by word. For trying things without a model. */
+/** Repeats the last message word by word. For trying things without a model. */
 export class FakeEngine implements Engine {
   readonly #tokenDelayMs: number;
 
@@ -9,14 +9,34 @@ export class FakeEngine implements Engine {
     this.#tokenDelayMs = tokenDelayMs;
   }
 
-  async *generate(prompt: string, signal: AbortSignal): AsyncGenerator<string> {
-    // Each match is a word together with the spaces after it.
-    const tokens = `You said: ${prompt}`.match(/\S+\s*/g) ?? [];
+  async *generate(
+    request: GenerationRequest,
+    signal: AbortSignal,
+  ): AsyncGenerator<GenerationEvent> {
+    const prompt = request.messages.at(-1)?.content ?? '';
+    const tokens = splitWords(`You said: ${prompt}`);
+    const promptTokens = splitWords(prompt).length;
 
-    for (const token of tokens) {
-      if (signal.aborted) return;
+    let completionTokens = 0;
+    let reason: 'stop' | 'length' | 'cancelled' = 'stop';
+    for (const text of tokens) {
+      if (signal.aborted) {
+        reason = 'cancelled';
+        break;
+      }
+      if (completionTokens === request.maxTokens) {
+        reason = 'length';
+        break;
+      }
       await sleep(this.#tokenDelayMs); // pretend to compute
-      yield token;
+      completionTokens++;
+      yield { type: 'token', text };
     }
+    yield { type: 'done', reason, promptTokens, completionTokens };
   }
+}
+
+// Each word keeps the spaces after it, so joining them restores the text.
+function splitWords(text: string): string[] {
+  return text.match(/\S+\s*/g) ?? [];
 }

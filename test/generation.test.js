@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { createRequest } from '../dist/engines/engine.js';
 import { FakeEngine } from '../dist/engines/fake-engine.js';
 import { requestGeneration } from '../dist/engines/request-generation.js';
 import { serveGeneration } from '../dist/engines/serve-generation.js';
@@ -35,6 +36,9 @@ async function serve(engine) {
   });
 }
 
+const ask = (content) => createRequest({ messages: [{ role: 'user', content }] });
+const done = { type: 'done', reason: 'stop', promptTokens: 1, completionTokens: 1 };
+
 // Generates forever, and records whether it was stopped properly.
 class EndlessEngine {
   produced = 0;
@@ -45,8 +49,9 @@ class EndlessEngine {
       while (!signal.aborted) {
         await sleep(5);
         this.produced++;
-        yield `${this.produced} `;
+        yield { type: 'token', text: `${this.produced} ` };
       }
+      yield { ...done, reason: 'cancelled' };
     } finally {
       this.stopped.resolve();
     }
@@ -55,13 +60,15 @@ class EndlessEngine {
 
 async function collect(stream) {
   const pieces = [];
-  for await (const piece of stream) pieces.push(piece);
+  for await (const event of stream) {
+    if (event.type === 'token') pieces.push(event.text);
+  }
   return pieces;
 }
 
 test('tokens arrive one by one and in order', async () => {
   await serve(new FakeEngine(1));
-  assert.deepEqual(await collect(requestGeneration(socketPath, 'hello there')), [
+  assert.deepEqual(await collect(requestGeneration(socketPath, ask('hello there'))), [
     'You ',
     'said: ',
     'hello ',
@@ -74,26 +81,27 @@ test('aborting stops the engine and ends the stream without an error', async () 
   await serve(engine);
   const controller = new AbortController();
 
-  let received = 0;
-  for await (const _ of requestGeneration(socketPath, '', controller.signal)) {
-    if (++received === 3) controller.abort();
+  const received = [];
+  for await (const event of requestGeneration(socketPath, ask(''), controller.signal)) {
+    received.push(event);
+    if (received.length === 3) controller.abort();
   }
   await engine.stopped.promise;
-  assert.ok(received >= 3);
+  assert.equal(received.at(-1).reason, 'cancelled');
   assert.deepEqual(errors, []);
 });
 
 test('leaving the loop early stops the engine', async () => {
   const engine = new EndlessEngine();
   await serve(engine);
-  for await (const _ of requestGeneration(socketPath, '')) break;
+  for await (const _ of requestGeneration(socketPath, ask(''))) break;
   await engine.stopped.promise;
 });
 
 test('an already aborted signal starts nothing', async () => {
   const engine = new EndlessEngine();
   await serve(engine);
-  const stream = requestGeneration(socketPath, '', AbortSignal.abort());
+  const stream = requestGeneration(socketPath, ask(''), AbortSignal.abort());
   assert.deepEqual(await collect(stream), []);
   assert.equal(engine.produced, 0);
 });
@@ -101,8 +109,8 @@ test('an already aborted signal starts nothing', async () => {
 test('cancelling one client does not affect another', async () => {
   await serve(new FakeEngine(5));
   const controller = new AbortController();
-  const cancelled = requestGeneration(socketPath, 'a b c d e f', controller.signal);
-  const other = collect(requestGeneration(socketPath, 'a b c d e f'));
+  const cancelled = requestGeneration(socketPath, ask('a b c d e f'), controller.signal);
+  const other = collect(requestGeneration(socketPath, ask('a b c d e f')));
   await cancelled.next();
   controller.abort();
   await collect(cancelled);
@@ -113,19 +121,20 @@ test('an engine failure reaches the client, and the server keeps working', async
   let shouldFail = true;
   await serve({
     async *generate() {
-      yield 'ok';
+      yield { type: 'token', text: 'ok' };
       if (shouldFail) throw new Error('out of memory');
+      yield done;
     },
   });
-  await assert.rejects(collect(requestGeneration(socketPath, '')), /out of memory/);
+  await assert.rejects(collect(requestGeneration(socketPath, ask(''))), /out of memory/);
   shouldFail = false;
-  assert.deepEqual(await collect(requestGeneration(socketPath, '')), ['ok']);
+  assert.deepEqual(await collect(requestGeneration(socketPath, ask(''))), ['ok']);
 });
 
 test('closing the server stops the engine and tells the client', async () => {
   const engine = new EndlessEngine();
   await serve(engine);
-  const stream = requestGeneration(socketPath, '');
+  const stream = requestGeneration(socketPath, ask(''));
   await stream.next();
   await server.close();
   await engine.stopped.promise;
@@ -138,7 +147,7 @@ test('a client that breaks the protocol is disconnected', async () => {
   await serve(engine);
   const bad = createConnection(socketPath);
   bad.resume();
-  bad.write('{"type":"generate","prompt":""}\n{"type":"nonsense"}\n');
+  bad.write('{"type":"generate","messages":[{"role":"user","content":""}]}\n{"type":"nonsense"}\n');
   await once(bad, 'close');
   await engine.stopped.promise;
   assert.match(errors[0].message, /Unexpected message type/);

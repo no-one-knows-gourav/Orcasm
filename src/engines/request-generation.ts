@@ -1,17 +1,21 @@
 import { connect } from '../transport/client.js';
+import type { GenerationEvent, GenerationRequest } from './engine.js';
 
 /**
- * Asks a server to generate text and yields it as it arrives.
+ * Asks a server to generate text and yields its events as they arrive.
  *
- * Aborting `signal` ends the stream early without an error. Leaving the
+ * Aborting `signal` makes the server stop early and send "done". Leaving the
  * `for await` loop with `break` also stops the server.
  */
 export async function* requestGeneration(
   socketPath: string,
-  prompt: string,
+  request: GenerationRequest,
   signal?: AbortSignal,
-): AsyncGenerator<string> {
-  if (signal?.aborted) return;
+): AsyncGenerator<GenerationEvent> {
+  if (signal?.aborted) {
+    yield { type: 'done', reason: 'cancelled', promptTokens: 0, completionTokens: 0 };
+    return;
+  }
 
   const connection = await connect(socketPath);
   const cancel = () => {
@@ -20,16 +24,17 @@ export async function* requestGeneration(
   };
 
   try {
-    await connection.send({ type: 'generate', prompt });
+    await connection.send({ type: 'generate', ...request });
     signal?.addEventListener('abort', cancel);
     if (signal?.aborted) cancel(); // it was aborted while we were connecting
 
     for await (const message of connection.messages()) {
       switch (message.type) {
         case 'token':
-          yield String(message.text);
+          yield message as GenerationEvent;
           break;
         case 'done':
+          yield message as GenerationEvent;
           return;
         case 'error':
           throw new Error(`Generation failed: ${message.message}`);

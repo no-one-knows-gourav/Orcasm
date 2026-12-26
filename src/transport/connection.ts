@@ -1,5 +1,5 @@
 import type { Socket } from 'node:net';
-import { encodeMessage, MessageDecoder, type Message } from './ndjson.js';
+import { encodeMessage, readMessages, type Message } from './ndjson.js';
 
 /** Sends and receives messages over a socket. Used by both ends. */
 export class Connection {
@@ -37,16 +37,10 @@ export class Connection {
    * from the socket until the caller asks for the next message.
    */
   async *messages(): AsyncGenerator<Message> {
-    const decoder = new MessageDecoder();
     try {
       // By default Node destroys the socket when this loop ends, which could
       // discard replies that are still being sent. We close it ourselves.
-      for await (const chunk of this.#socket.iterator({
-        destroyOnReturn: false,
-      })) {
-        yield* decoder.push(chunk);
-      }
-      decoder.finish();
+      yield* readMessages(this.#socket.iterator({ destroyOnReturn: false }));
     } catch (error) {
       if (this.#closedByUs) return;
       this.close();

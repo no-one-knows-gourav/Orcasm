@@ -48,6 +48,15 @@ export class MessageDecoder {
   }
 }
 
+/** Yields each message from a stream of bytes until the stream ends. */
+export async function* readMessages(
+  chunks: AsyncIterable<Uint8Array>,
+): AsyncGenerator<Message> {
+  const decoder = new MessageDecoder();
+  for await (const chunk of chunks) yield* decoder.push(chunk);
+  decoder.finish();
+}
+
 function parseMessage(line: string): Message {
   const value: unknown = JSON.parse(line);
   if (

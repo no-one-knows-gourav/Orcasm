@@ -28,7 +28,8 @@ export function installShutdownHandlers(): void {
   process.on('SIGTERM', () => void shutdown(143));
 }
 
-async function shutdown(exitCode: number): Promise<void> {
+/** Runs every registered cleanup, then ends the program. */
+export async function shutdown(exitCode: number): Promise<void> {
   // A second Ctrl+C, or an error during cleanup, exits immediately.
   if (shuttingDown) process.exit(exitCode);
   shuttingDown = true;

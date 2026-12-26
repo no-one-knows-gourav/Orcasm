@@ -1,4 +1,5 @@
 import type { SystemInfo } from './inspect.js';
+import { VENV_FOLDER } from './paths.js';
 
 /** "fail" blocks Orcasm from working. "warn" is worth knowing about. */
 export type CheckStatus = 'pass' | 'warn' | 'fail';
@@ -113,7 +114,7 @@ function checkMlx({ python }: SystemInfo): CheckResult {
       name,
       status: 'fail',
       detail: 'not installed for the Python above',
-      fix: 'Install the mlx-lm package in a Python virtual environment',
+      fix: `Run: python3 -m venv ${VENV_FOLDER} && ${VENV_FOLDER}/bin/pip install mlx-lm`,
     };
   }
   return { name, status: 'pass', detail: python.mlxLmVersion };

@@ -1,14 +1,13 @@
 import type { Connection } from '../transport/connection.js';
-import type { Message } from '../transport/ndjson.js';
-import type { Engine } from './engine.js';
+import { createRequest, type Engine, type GenerationRequest } from './engine.js';
 
 /*
  * One connection carries one generation:
  *
- *   client → server   {"type":"generate","prompt":"..."}
+ *   client → server   {"type":"generate","messages":[...],"maxTokens":100}
  *   client → server   {"type":"cancel"}                    optional
  *   server → client   {"type":"token","text":"..."}        repeated
- *   server → client   {"type":"done","reason":"complete"}  or "cancelled"
+ *   server → client   {"type":"done","reason":"stop", ...}
  *                  or {"type":"error","message":"..."}
  */
 
@@ -26,12 +25,14 @@ export async function serveGeneration(
     switch (message.type) {
       case 'generate':
         if (generation) throw new Error('Generation has already started');
-        if (typeof message.prompt !== 'string') {
-          throw new Error('"generate" needs a "prompt" string');
-        }
         // Deliberately no `await` here. Waiting would stop this loop, and we
         // would not see a "cancel" message until it was too late.
-        generation = streamTokens(engine, message.prompt, signal, connection);
+        generation = streamEvents(
+          engine,
+          createRequest(message),
+          signal,
+          connection,
+        );
         break;
       case 'cancel':
         canceller.abort();
@@ -44,29 +45,22 @@ export async function serveGeneration(
 }
 
 /** Handles all of its own errors, because nobody is awaiting it yet. */
-async function streamTokens(
+async function streamEvents(
   engine: Engine,
-  prompt: string,
+  request: GenerationRequest,
   signal: AbortSignal,
   connection: Connection,
 ): Promise<void> {
-  let ending: Message;
   try {
-    for await (const text of engine.generate(prompt, signal)) {
-      if (signal.aborted) break;
-      await connection.send({ type: 'token', text });
+    for await (const event of engine.generate(request, signal)) {
+      await connection.send(event);
     }
-    ending = { type: 'done', reason: signal.aborted ? 'cancelled' : 'complete' };
   } catch (error) {
-    ending = {
-      type: 'error',
-      message: error instanceof Error ? error.message : String(error),
-    };
-  }
-
-  try {
-    await connection.send(ending);
-  } catch {
-    connection.close(); // the client is gone, so there is nobody to tell
+    const message = error instanceof Error ? error.message : String(error);
+    try {
+      await connection.send({ type: 'error', message });
+    } catch {
+      connection.close(); // the client is gone, so there is nobody to tell
+    }
   }
 }

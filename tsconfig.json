@@ -5,8 +5,8 @@
     "outDir": "./dist",
 
     // Produce modern JavaScript that Node 22 runs directly
-    "target": "es2023",
-    "lib": ["es2023"],
+    "target": "es2024",
+    "lib": ["es2024"],
     "module": "nodenext",
     "types": ["node"],
 

@@ -8,7 +8,6 @@ import { Marked } from 'marked';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const read = (path) => readFileSync(root + path, 'utf8');
-const project = JSON.parse(read('package.json'));
 const GITHUB = 'https://github.com/no-one-knows-gourav/Orcasm';
 const SITE = 'https://no-one-knows-gourav.github.io/Orcasm/';
 
@@ -151,9 +150,6 @@ function toHtml(markdown, file) {
 }
 
 // --- Pages
-const NOTE = project.private
-  ? `<p class="note"><strong>Coming to npm soon.</strong> Until then, <code>npm install orcasm</code> does not work yet. You can <a href="${GITHUB}#development">build it from the source</a>.</p>`
-  : '';
 const search = [];
 
 function layout({ title, description, id, body, home = false }) {
@@ -186,7 +182,7 @@ function layout({ title, description, id, body, home = false }) {
 <a class="brand" href="./"><img src="ui/logo.svg" alt="" width="38" height="38">Orcasm</a>
 <button type="button" id="menu" aria-expanded="false" aria-controls="navigation">Menu</button>
 <div class="search"><input id="search" type="search" placeholder="Search the docs" aria-label="Search the docs" autocomplete="off"><kbd>/</kbd><ul id="results" hidden></ul></div>
-<nav aria-label="Main"><a href="get-started.html">Docs</a><a href="api.html">API</a><a href="${GITHUB}">GitHub</a></nav>
+<nav aria-label="Main"><a href="get-started.html">Docs</a><a href="api.html">API</a><a href="https://www.npmjs.com/package/orcasm">npm</a><a href="${GITHUB}">GitHub</a></nav>
 </header>
 <nav id="navigation" aria-label="Pages">${navigation}</nav>
 ${body}
@@ -217,7 +213,7 @@ pages.forEach((each, index) => {
     : '';
   const [before, after] = [pages[index - 1], pages[index + 1]];
   const step = (to, label) => (to ? `<a href="${to.id}.html"><span>${label}</span>${escape(to.title)}</a>` : '<span></span>');
-  const body = `<main id="content"><article><h1>${escape(each.title)}</h1>${each.id === 'get-started' ? NOTE : ''}${content.map(({ html }) => html).join('\n')}</article>
+  const body = `<main id="content"><article><h1>${escape(each.title)}</h1>${content.map(({ html }) => html).join('\n')}</article>
 <footer class="steps">${step(before, 'Before')}${step(after, 'Next')}</footer>
 <p class="edit"><a href="${GITHUB}/edit/main/${each.file}">Improve this page on GitHub</a></p></main>${toc}`;
   const intro = search.findLast(({ url }) => url === `${each.id}.html`).text;
@@ -225,7 +221,6 @@ pages.forEach((each, index) => {
 });
 
 const home = read('site/home.html')
-  .replaceAll('<!-- note -->', NOTE)
   .replaceAll(/<pre data-code="(\w+)">([\s\S]*?)<\/pre>/g, (_, language, code) => codeBlock(code.trim(), language));
 const description = 'Describe a team of AI agents in a few lines of JavaScript, and run it on your Mac. Private, on the GPU and the Neural Engine, with a live map and your approval.';
 writeFileSync(`${dist}index.html`, layout({ title: 'teams of AI agents that run on your Mac', description, id: 'index', body: home, home: true }));

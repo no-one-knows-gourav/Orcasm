@@ -1,7 +1,6 @@
 {
   "name": "orcasm",
   "version": "0.1.0",
-  "private": true,
   "description": "Teams of AI agents that run on your Mac. Using Apple Silicon for seamless workflows",
   "keywords": [
     "ai-agents",

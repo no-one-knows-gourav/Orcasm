@@ -90,9 +90,6 @@ details { background: var(--glass); border-radius: 12px; padding: .7rem 1.1rem; 
 details td { background: var(--raised); }
 summary { cursor: pointer; }
 blockquote { margin: 1.2rem 0; padding: .1rem 1.1rem; background: var(--glass); border-radius: 12px; }
-.note { background: #4d3d168c; border-radius: 12px; padding: .8rem 1.1rem; }
-.note a { color: #ffd27f; }
-.note code { background: #0004; }
 .steps { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 3.5rem; }
 .steps a { padding: .8rem 1.1rem; border: 1px solid var(--line); border-radius: 12px; text-decoration: none; font-weight: 800; }
 .steps a:hover { border-color: var(--accent); }

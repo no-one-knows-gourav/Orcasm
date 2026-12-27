@@ -2,7 +2,7 @@
 
 ![Orcasm: teams of AI agents that run on your Mac, using Apple Silicon for seamless workflows](docs/images/banner.png)
 
-**[Website and docs](https://no-one-knows-gourav.github.io/Orcasm/)** &nbsp;·&nbsp; **[Get started](#get-started)** &nbsp;·&nbsp; **[Guide](docs/guide.md)** &nbsp;·&nbsp; **[What is built](docs/spec-status.md)** &nbsp;·&nbsp; **[Changelog](CHANGELOG.md)**
+**[Website and docs](https://no-one-knows-gourav.github.io/Orcasm/)** &nbsp;·&nbsp; **[Get started](#get-started)** &nbsp;·&nbsp; **[Guide](docs/guide.md)** &nbsp;·&nbsp; **[What is built](docs/spec-status.md)** &nbsp;·&nbsp; **[npm](https://www.npmjs.com/package/orcasm)** &nbsp;·&nbsp; **[Changelog](CHANGELOG.md)**
 
 </div>
 

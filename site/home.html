@@ -31,13 +31,99 @@ export const team = defineGraph('fix-and-explain', (g) => {
 </pre>
 </section>
 
+<section class="silicon">
+<h2>Made for the chip in your Mac</h2>
+<p class="wide">An M-series chip is several computers in one, and they share the same memory. Orcasm talks to each of them through Apple's own tools, and you choose for every agent where it runs, how much memory it gets and who goes first. Select a part to see how.</p>
+<div class="chip-stage">
+<div id="chip"></div>
+<div class="chip-side">
+<div id="chip-parts" role="tablist" aria-label="Parts of the chip"><button type="button" role="tab" id="tab-gpu" data-part="gpu" aria-controls="part-gpu">GPU</button><button type="button" role="tab" id="tab-ane" data-part="ane" aria-controls="part-ane">Neural Engine</button><button type="button" role="tab" id="tab-memory" data-part="memory" aria-controls="part-memory">Unified memory</button><button type="button" role="tab" id="tab-cpu" data-part="cpu" aria-controls="part-cpu">CPU</button><button type="button" role="tab" id="tab-media" data-part="media" aria-controls="part-media">Media engine</button></div>
+<div id="part-gpu" role="tabpanel" aria-labelledby="tab-gpu">
+<h3>For the larger models</h3>
+<p>Agents on the GPU can share one model, which is then in memory only once. Orcasm computes their next words together: four agents finished about 2.8 times sooner than one after the other.</p>
+<p class="uses"><strong>Works through</strong> MLX, Apple's library for machine learning, on top of Metal.</p>
+<pre data-code="js">
+new AgentNode('writer', {
+  engine: 'metal-gpu',
+  priority: 'critical', // goes first
+  model, resources,
+});
+</pre>
+</div>
+<div id="part-ane" role="tabpanel" aria-labelledby="tab-ane" hidden>
+<h3>For quick helpers</h3>
+<p>A second model works here while the GPU is busy with the first. Good for titles, summaries and sorting, with small models that were <a href="neural-engine.html">converted for it</a>.</p>
+<p class="uses"><strong>Works through</strong> Core ML, set to use the Neural Engine, with the CPU for what is left.</p>
+<pre data-code="js">
+new AgentNode('titler', {
+  engine: 'ane-coreml',
+  model, resources,
+});
+</pre>
+</div>
+<div id="part-memory" role="tabpanel" aria-labelledby="tab-memory" hidden>
+<h3>One memory for the whole chip</h3>
+<p>The CPU, the GPU and the Neural Engine all use it, so nothing has to move to a separate graphics card. Each agent has its own budget. When your Mac runs low, Orcasm moves the contexts of waiting agents to the SSD, and brings them back when it is their turn.</p>
+<p class="uses"><strong>Works through</strong> the memory pressure signals of macOS, and the memory limits and context caches of MLX.</p>
+<pre data-code="js">
+new MemoryBudget({
+  maxContextTokens: 8192,
+  softCapMB: 512, // moved out first above this
+});
+new SiliconRuntime({ maxContextMB: 4096 });
+</pre>
+</div>
+<div id="part-cpu" role="tabpanel" aria-labelledby="tab-cpu" hidden>
+<h3>Keeps everything in order</h3>
+<p>Your program and the scheduler run here. The scheduler decides which agent may use the GPU or the Neural Engine next. The programs that agents start run here too, inside a sandbox with only the rights that you gave.</p>
+<p class="uses"><strong>Works through</strong> the sandbox of macOS, and Unix sockets between the parts of Orcasm.</p>
+<pre data-code="js">
+new AgentNode('fixer', {
+  capabilities: {
+    fsRead: ['./src'],
+    fsWrite: ['./src'], // the rest is closed
+  },
+  engine, model, resources,
+});
+</pre>
+</div>
+<div id="part-media" role="tabpanel" aria-labelledby="tab-media" hidden>
+<h3>For photos, recordings and videos</h3>
+<p>macOS opens the formats that your Mac already uses, such as HEIC photos and videos from an iPhone, and decodes common video formats with this part of the chip. Agents get pictures and text from them.</p>
+<p class="uses"><strong>Works through</strong> AVFoundation for sound and video, ImageIO for photos, and Vision to read text in images.</p>
+<pre data-code="js">
+runtime.chat({
+  model,
+  modalities: ['image', 'audio', 'video'],
+  tools: [apple.readText],
+});
+</pre>
+</div>
+</div>
+</div>
+
+<h3 class="versus">What you gain over AI that comes through the network</h3>
+<div class="table"><table>
+<thead><tr><th></th><th>Over the network</th><th>Orcasm on your Mac</th></tr></thead>
+<tbody>
+<tr><td>First words</td><td>After a trip to a data centre, and a wait for your turn there</td><td><strong>After about 0.3 seconds</strong> on the GPU, and <strong>0.1</strong> on the Neural Engine*</td></tr>
+<tr><td>Teams of agents</td><td>Every step is another request, with its own trip and wait</td><td>Every step stays in memory, and agents continue where they stopped</td></tr>
+<tr><td>Limits</td><td>A price per token, and a maximum per minute</td><td>Only the speed and the memory of your Mac</td></tr>
+<tr><td>Your files</td><td>Are sent to somebody else's computer</td><td>Stay on yours. It also works on a plane</td></tr>
+<tr><td>Models</td><td>Those that a provider offers, for as long as it does</td><td>Thousands in the MLX format, or a folder with your own</td></tr>
+<tr><td>Adjusting a team</td><td>The prompt, and a few settings</td><td>Also the part of the chip, memory, priority, permissions and tools, for each agent</td></tr>
+</tbody>
+</table></div>
+<p class="small">* Measured on an M3 with 16 GB, with the models already loaded: 1.5B on the GPU, 0.5B on the Neural Engine, the median of seven short questions. The largest models in data centres know more than one that fits into a Mac. Orcasm is for work that should be quick to start, private and shaped by you.</p>
+</section>
+
 <section class="reasons">
-<h2>Why run it here, and not in the cloud</h2>
+<h2>And everything around it</h2>
 <dl>
-<div><dt>Nothing leaves your Mac</dt><dd>The models run on it. There is no account, no API key, and no price per message.</dd></div>
+<div><dt>Chats that remember</dt><dd>Show answers while they are written, save a chat, and <a href="chat.html">continue it next week</a>.</dd></div>
 <div><dt>You see what changed</dt><dd>Before a team goes on, you read the changes, the command, and what a yes or a no leads to.</dd></div>
 <div><dt>Limits that hold</dt><dd>An agent only gets the files you list. macOS enforces that with a sandbox. <a href="permissions.html">What agents may do</a></dd></div>
-<div><dt>Both engines of the chip</dt><dd>One model on the GPU and another on the <a href="neural-engine.html">Neural Engine</a> work at the same time.</dd></div>
+<div><dt>Every run, again</dt><dd><a href="browser.html">Record a run</a>, step through it later, and see what each agent did at any moment.</dd></div>
 <div><dt>Eyes, ears and hands</dt><dd>Agents take in <a href="media.html">images, recordings and videos</a>, and use <a href="tools.html">your own tools</a> or those of macOS.</dd></div>
 <div><dt>Fits into what you have</dt><dd>Use it as a library, as a page in the browser, or as an <a href="openai.html">OpenAI-compatible server</a>.</dd></div>
 </dl>
@@ -55,3 +141,4 @@ node chat.mjs
 <footer class="bottom"><p>Orcasm is free and open source, under the <a href="https://github.com/no-one-knows-gourav/Orcasm/blob/main/LICENSE">MIT licence</a>. It is in early development: expect changes between versions.</p></footer>
 </main>
 <script type="module" src="demo.js"></script>
+<script type="module" src="chip.js"></script>

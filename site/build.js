@@ -232,7 +232,7 @@ writeFileSync(`${dist}index.html`, layout({ title: 'teams of AI agents that run 
 writeFileSync(`${dist}404.html`, layout({ title: 'Not found', description: 'This page does not exist.', id: '404', body: '<main id="content"><article><h1>This page swam away</h1><p>It does not exist, or not any more. Try the search above, or <a href="get-started.html">get started</a>.</p></article></main>' }).replace('<head>', '<head>\n<base href="/Orcasm/">'));
 writeFileSync(`${dist}search.json`, JSON.stringify(search));
 
-for (const name of ['style.css', 'orca.svg', 'site.js', 'demo.js', 'demo-run.json']) cpSync(`${root}site/${name}`, dist + name);
+for (const name of ['style.css', 'orca.svg', 'site.js', 'demo.js', 'chip.js', 'demo-run.json']) cpSync(`${root}site/${name}`, dist + name);
 for (const name of readdirSync(`${root}web`)) if (/\.(js|woff2|svg|txt)$/.test(name)) cpSync(`${root}web/${name}`, `${dist}ui/${name}`);
 cpSync(`${root}docs/images`, `${dist}images`, { recursive: true });
 

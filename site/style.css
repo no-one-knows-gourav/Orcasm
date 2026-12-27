@@ -49,12 +49,13 @@ img { max-width: 100%; height: auto; }
 /* --- The docs: pages on the left, contents of this page on the right --- */
 .docs { display: grid; grid-template-columns: 270px minmax(0, 1fr) 230px; grid-template-rows: var(--top) 1fr; }
 .docs .top { grid-column: 1 / -1; }
-#navigation { position: sticky; top: var(--top); align-self: start; max-height: calc(100vh - var(--top)); overflow-y: auto; padding: 1.6rem 1rem 2rem 1.5rem; }
+#navigation { position: sticky; top: var(--top); align-self: start; height: calc(100vh - var(--top)); overflow-y: auto; padding: 1.6rem .8rem 2rem; background: #14312de0; border-right: 1px solid #245a51; scrollbar-color: #245a51 #0000; }
 #navigation h2, .toc h2 { margin: 0 0 .4rem; font-size: 16px; color: var(--soft); }
+#navigation h2 { padding: 0 .8rem; color: #8fc9bd; }
 #navigation ul, .toc ul { list-style: none; margin: 0 0 1.5rem; padding: 0; }
 #navigation li a { display: block; padding: .28rem .8rem; border-radius: 8px; color: var(--ink); text-decoration: none; font-size: 16px; line-height: 1.4; }
-#navigation li a:hover { background: var(--surface); }
-#navigation [aria-current] { background: #12463e; color: #a6f7e6; font-weight: 800; }
+#navigation li a:hover { background: #1f4d46; }
+#navigation li a[aria-current] { background: var(--accent); color: #06251f; font-weight: 800; }
 .docs main { min-width: 0; width: 100%; max-width: 890px; margin: 0 auto; padding: 2rem 2rem 4rem; }
 .toc { position: sticky; top: var(--top); align-self: start; max-height: calc(100vh - var(--top)); overflow-y: auto; padding: 2.4rem 1.2rem 2rem 0; }
 .toc a { display: block; padding: .18rem 0; color: var(--soft); text-decoration: none; font-size: 15px; line-height: 1.4; }
@@ -119,6 +120,35 @@ blockquote { margin: 1.2rem 0; padding: .1rem 1.1rem; background: var(--glass); 
 .stage orcasm-topology-canvas { height: 100%; background: none; }
 .side { overflow-y: auto; background: var(--glass); border-left: 1px solid var(--line); }
 .side orcasm-stream-thread { padding: .9rem; }
+.silicon { margin: 6rem 0; }
+.silicon h2 { font-size: clamp(27px, 3.4vw, 38px); margin: 0 0 .8rem; letter-spacing: -.5px; }
+.wide { font-size: 18px; max-width: 46em; margin: 0 0 1.6rem; }
+.chip-stage { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+#chip { display: grid; align-items: center; padding: 1rem; }
+#chip svg { display: block; width: 100%; height: auto; }
+.chip-side { padding: 1.2rem; min-height: 36.6rem; background: var(--glass); border-left: 1px solid var(--line); }
+#chip-parts { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: 1.3rem; }
+#chip-parts button { font: inherit; font-size: 15.5px; font-weight: 700; color: var(--ink); background: var(--raised); border: 1px solid var(--line); border-radius: 8px; padding: .2rem .7rem; cursor: pointer; }
+#chip-parts button:hover { border-color: var(--accent); }
+#chip-parts [aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: #06251f; }
+.chip-side h3 { margin: 0 0 .5rem; font-size: 22px; }
+.chip-side p { margin: 0 0 .8rem; }
+.uses { color: var(--soft); font-size: 16px; } .uses strong { color: var(--ink); }
+#chip .plate .top { fill: #22362f; } #chip .plate .left { fill: #182721; } #chip .plate .right { fill: #111c18; }
+#chip .die .top { fill: #30343a; } #chip .die .left { fill: #202327; } #chip .die .right { fill: #17191c; }
+#chip .bright .top { fill: #d9c48a; } #chip .bright .left { fill: #a8945c; } #chip .bright .right { fill: #7d6d42; }
+#chip .part { cursor: pointer; }
+#chip polygon { transition: fill .25s; }
+#chip .metal .top { fill: #8b929b; } #chip .metal .left { fill: #585e67; } #chip .metal .right { fill: #3a3f46; }
+#chip .part:hover .metal .top { fill: #b4bbc3; }
+#chip .on .metal .top { fill: #7ff5de; } #chip .on .metal .left { fill: #19c9a8; } #chip .on .metal .right { fill: #0f8f78; }
+#chip .sign rect { fill: #1d2025; fill-opacity: .92; stroke: #4a515b; }
+#chip .sign line { stroke: var(--soft); }
+#chip .sign text { fill: var(--ink); font: 700 15.5px Nunito, ui-rounded, system-ui, sans-serif; }
+#chip .sign.on rect { stroke: var(--accent); stroke-width: 2; } #chip .sign.on text { fill: var(--accent); }
+.versus { font-size: 23px; margin: 3rem 0 0; }
+.silicon td:first-child { font-weight: 800; }
+.silicon td:nth-child(2) { color: var(--soft); }
 .small { color: var(--soft); font-size: 15.5px; margin: .8rem .2rem 0; }
 .split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 3rem; align-items: center; margin: 6rem 0; }
 .split h2, .reasons h2 { font-size: clamp(27px, 3.4vw, 38px); margin: 0 0 .8rem; letter-spacing: -.5px; }
@@ -133,6 +163,8 @@ blockquote { margin: 1.2rem 0; padding: .1rem 1.1rem; background: var(--glass); 
   .stage { grid-template-columns: minmax(0, 1fr); height: auto; }
   .stage orcasm-topology-canvas { height: 340px; }
   .side { border-left: 0; border-top: 1px solid var(--line); height: 420px; }
+  .chip-stage { grid-template-columns: minmax(0, 1fr); }
+  .chip-side { border-left: 0; border-top: 1px solid var(--line); min-height: 0; }
   .split { grid-template-columns: minmax(0, 1fr); gap: 1rem; margin: 4rem 0; }
 }
 @media (max-width: 780px) {
@@ -142,11 +174,18 @@ blockquote { margin: 1.2rem 0; padding: .1rem 1.1rem; background: var(--glass); 
   .top nav, .search kbd { display: none; }
   .search { width: auto; flex: 1; }
   #results { position: fixed; left: 4vw; right: 4vw; top: calc(var(--top) + 6px); }
-  #navigation { display: none; position: fixed; inset: var(--top) 0 0; align-self: stretch; max-height: none; background: var(--back); z-index: 4; }
+  #navigation { display: none; position: fixed; inset: var(--top) 0 0; align-self: stretch; height: auto; border: 0; background: #14312d; z-index: 4; }
   .menu-open #navigation { display: block; }
   .menu-open { overflow: hidden; }
   .docs main { padding: 1.4rem 1.1rem 3rem; }
   article h1 { font-size: 32px; }
   td:first-child { min-width: 8rem; }
+  .silicon td { padding: .5rem; font-size: 15px; }
+  .silicon td:first-child { min-width: 0; }
+  #chip { padding: 1rem 0; }
 }
-@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+  #chip .on .metal .top { animation: compute 1.8s calc(var(--order, 0) * .16s) ease-in-out infinite; }
+  @keyframes compute { 50% { fill: #2fd8b9; } }
+}

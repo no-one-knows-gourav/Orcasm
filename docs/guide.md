@@ -1197,6 +1197,19 @@ and the files, commands and network that each agent may use as small stations. S
 see its settings, input, output and measurements. The slider at the bottom takes you back to
 any moment of the run.
 
+An agent also shows **the chip**, with the part that it runs on lit up:
+
+![The details of an agent: a drawing of the chip with half of the GPU lit up, and bars for the memory of its context and its model](images/chip.png)
+
+| Line | What it means |
+| --- | --- |
+| **GPU** or **Neural Engine** | Its share at this moment. 100% if it runs alone, 50% if two agents run there together. After the run: the average over the whole run |
+| **Memory for its context** | What the agent has read and written so far, compared with its `softCapMB`. 0 while it is saved on disk |
+| **Memory for its model** | About the size of the model, compared with all memory of your Mac. Agents with the same model share it |
+
+The shares are calculated from when each agent ran, because macOS does not report the use of the
+GPU for each agent. Other apps are not counted. With `--fake` there is no model to show.
+
 Move the scene by dragging it. Zoom with two fingers on the trackpad, with Ctrl and the mouse
 wheel, or with `+` and `−`. `Fit` or a double click on the floor shows everything again.
 

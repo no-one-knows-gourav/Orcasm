@@ -125,7 +125,6 @@ blockquote { margin: 1.2rem 0; padding: .1rem 1.1rem; background: var(--glass); 
 .wide { font-size: 18px; max-width: 46em; margin: 0 0 1.6rem; }
 .chip-stage { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
 #chip { display: grid; align-items: center; padding: 1rem; }
-#chip svg { display: block; width: 100%; height: auto; }
 .chip-side { padding: 1.2rem; min-height: 36.6rem; background: var(--glass); border-left: 1px solid var(--line); }
 #chip-parts { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: 1.3rem; }
 #chip-parts button { font: inherit; font-size: 15.5px; font-weight: 700; color: var(--ink); background: var(--raised); border: 1px solid var(--line); border-radius: 8px; padding: .2rem .7rem; cursor: pointer; }
@@ -134,18 +133,6 @@ blockquote { margin: 1.2rem 0; padding: .1rem 1.1rem; background: var(--glass); 
 .chip-side h3 { margin: 0 0 .5rem; font-size: 22px; }
 .chip-side p { margin: 0 0 .8rem; }
 .uses { color: var(--soft); font-size: 16px; } .uses strong { color: var(--ink); }
-#chip .plate .top { fill: #22362f; } #chip .plate .left { fill: #182721; } #chip .plate .right { fill: #111c18; }
-#chip .die .top { fill: #30343a; } #chip .die .left { fill: #202327; } #chip .die .right { fill: #17191c; }
-#chip .bright .top { fill: #d9c48a; } #chip .bright .left { fill: #a8945c; } #chip .bright .right { fill: #7d6d42; }
-#chip .part { cursor: pointer; }
-#chip polygon { transition: fill .25s; }
-#chip .metal .top { fill: #8b929b; } #chip .metal .left { fill: #585e67; } #chip .metal .right { fill: #3a3f46; }
-#chip .part:hover .metal .top { fill: #b4bbc3; }
-#chip .on .metal .top { fill: #7ff5de; } #chip .on .metal .left { fill: #19c9a8; } #chip .on .metal .right { fill: #0f8f78; }
-#chip .sign rect { fill: #1d2025; fill-opacity: .92; stroke: #4a515b; }
-#chip .sign line { stroke: var(--soft); }
-#chip .sign text { fill: var(--ink); font: 700 15.5px Nunito, ui-rounded, system-ui, sans-serif; }
-#chip .sign.on rect { stroke: var(--accent); stroke-width: 2; } #chip .sign.on text { fill: var(--accent); }
 .versus { font-size: 23px; margin: 3rem 0 0; }
 .silicon td:first-child { font-weight: 800; }
 .silicon td:nth-child(2) { color: var(--soft); }
@@ -186,6 +173,4 @@ blockquote { margin: 1.2rem 0; padding: .1rem 1.1rem; background: var(--glass); 
 }
 @media (prefers-reduced-motion: no-preference) {
   html { scroll-behavior: smooth; }
-  #chip .on .metal .top { animation: compute 1.8s calc(var(--order, 0) * .16s) ease-in-out infinite; }
-  @keyframes compute { 50% { fill: #2fd8b9; } }
 }

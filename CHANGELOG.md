@@ -21,4 +21,5 @@ First version.
   Web Components for your own app
 - [A website](https://no-one-knows-gourav.github.io/Orcasm/) with a guide, a reference and a live demo
 - The scene can be zoomed with two fingers, and `Fit` shows everything again
+- An agent in the browser shows the chip, with its share of the GPU or Neural Engine and its memory
 - `orcasm doctor`: checks whether this Mac is ready, and whether a team can run on it

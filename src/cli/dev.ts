@@ -6,7 +6,7 @@ import { Session } from '../dev/session.js';
 import { createRecorder, readTrace } from '../dev/trace.js';
 import { openMediaWithoutModels } from '../media/open-media.js';
 import { checkAgents } from '../runtime/diagnose-team.js';
-import { findMemoryProblem } from '../runtime/estimate-memory.js';
+import { describeHardware, findMemoryProblem } from '../runtime/estimate-memory.js';
 import { createFakeEngine, ModelPool, modelsOf } from '../runtime/model-pool.js';
 import { describeLoading, parsePort, watchMemory } from './helpers.js';
 import { loadGraph } from './load-graph.js';
@@ -43,7 +43,9 @@ export async function dev(args: string[]): Promise<void> {
   if (!values.fake) checkAgents(graph);
   await models.load(modelsOf(graph));
 
-  const description = describeGraph(graph);
+  // Without models, there is no memory to show.
+  const hardware = values.fake ? undefined : describeHardware(graph);
+  const description = { ...describeGraph(graph), hardware };
   const folder = process.cwd();
   const session = new Session({
     graph,

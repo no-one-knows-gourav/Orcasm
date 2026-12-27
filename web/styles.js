@@ -13,6 +13,28 @@ export function getStyles() {
   return sheet;
 }
 
+/** Also used by the website, which has a style of its own for the rest. */
+export const CHIP_CSS = `
+.chip { display: block; width: 100%; height: auto; }
+.chip polygon { transition: fill .25s; }
+.chip .plate .top { fill: #22362f; } .chip .plate .left { fill: #182721; } .chip .plate .right { fill: #111c18; }
+.chip .die .top { fill: #30343a; } .chip .die .left { fill: #202327; } .chip .die .right { fill: #17191c; }
+.chip .bright .top { fill: #d9c48a; } .chip .bright .left { fill: #a8945c; } .chip .bright .right { fill: #7d6d42; }
+.chip .metal .top { fill: #8b929b; } .chip .metal .left { fill: #585e67; } .chip .metal .right { fill: #3a3f46; }
+.chip.clickable .part { cursor: pointer; }
+.chip.clickable .part:hover .metal .top { fill: #b4bbc3; }
+.chip .part .metal.on .top { fill: #7ff5de; } .chip .part .metal.on .left { fill: #19c9a8; } .chip .part .metal.on .right { fill: #0f8f78; }
+.chip .label rect { fill: #1d2025; fill-opacity: .92; stroke: #4a515b; }
+.chip .label line { stroke: var(--soft); }
+.chip .label text { fill: var(--ink); font: 700 15.5px Nunito, ui-rounded, system-ui, sans-serif; }
+.chip .label.on rect { stroke: var(--accent); stroke-width: 2; } .chip .label.on text { fill: var(--accent); }
+@media (prefers-reduced-motion: no-preference) {
+  .chip .part .metal.on .top { animation: compute 1.8s calc(var(--order, 0) * .16s) ease-in-out infinite; }
+  .chip.still .part .metal.on .top { animation: none; }
+  @keyframes compute { 50% { fill: #2fd8b9; } }
+}
+`;
+
 const CSS = `
 :root, :host {
   color-scheme: dark;
@@ -226,6 +248,14 @@ details.panel[open] { padding-bottom: .75rem; }
 .hud .whole { display: flex; flex-wrap: wrap; gap: 0 1.1rem; padding: .1rem .7rem; color: var(--soft); font-size: 14.5px; }
 .hud .whole strong { color: var(--ink); }
 .hud .whole strong.alert { color: var(--red); }
+
+${CHIP_CSS}
+.meters { display: grid; gap: .55rem; margin-top: .3rem; }
+.meters .meter > div { display: flex; justify-content: space-between; gap: 1rem; }
+.meters .meter strong { font-variant-numeric: tabular-nums; }
+.meters .bar { display: block; height: 6px; margin: .2rem 0; background: var(--raised); border-radius: 3px; overflow: hidden; }
+.meters .bar i { display: block; height: 100%; min-width: 0; background: var(--accent); border-radius: 3px; }
+.meters .detail { color: var(--soft); font-size: 14.5px; overflow-wrap: anywhere; }
 
 /* --- The conversation --- */
 .thread { display: grid; gap: .6rem; }

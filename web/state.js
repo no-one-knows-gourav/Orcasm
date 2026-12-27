@@ -55,6 +55,8 @@ export function applyEvent(state, event) {
         if (node.answer) node.answer.endAt = event.at;
         setMemory(node, 0, event.at);
       }
+      // Its context is on disk now, and comes back with the next token.
+      if (event.state === 'EVICTED') setMemory(node, 0, event.at);
       setState(node, event.state, event.at);
       break;
     case 'token': {
@@ -69,8 +71,8 @@ export function applyEvent(state, event) {
       answer.tokens++;
       answer.lastAt = event.at;
       node.tokenTimes.push(event.at);
-      // The last tokens can arrive after the answer is done.
-      if (event.contextMB !== undefined && answer.endAt === undefined) {
+      // The last tokens can arrive after the answer is done, or on disk.
+      if (event.contextMB !== undefined && answer.endAt === undefined && node.state !== 'EVICTED') {
         setMemory(node, event.contextMB, event.at);
       }
       break;
@@ -236,6 +238,41 @@ export function timeOfAnswer(node, answer, now) {
 export function inferenceTime(node, now) {
   const running = node.spans.filter((span) => span.state === 'RUNNING');
   return running.reduce((sum, { from, to }) => sum + (to ?? now) - from, 0);
+}
+
+/**
+ * How much of its part of the chip an agent uses. Agents that run at the same
+ * time share it equally, because every step computes one token for each.
+ *
+ *     { now: 0.5, run: 0.31, sharedWith: ['critic'] }
+ *
+ * `now` is its share at this moment, `run` its share of the whole run so far.
+ */
+export function occupancy(graph, state, name) {
+  const { engine } = graph.nodes.find((node) => node.name === name);
+  const names = graph.nodes.filter((node) => node.kind === 'agent' && node.engine === engine).map((node) => node.name);
+  const isRunning = (each) => state.nodes.get(each).state === 'RUNNING';
+  const changes = names.flatMap((each) =>
+    state.nodes.get(each).spans
+      .filter((span) => span.state === 'RUNNING')
+      .flatMap(({ from, to }) => [
+        { at: from, change: 1, own: each === name },
+        { at: to ?? state.now, change: -1, own: each === name },
+      ]),
+  );
+  changes.sort((a, b) => a.at - b.at);
+  let [time, running, own, last] = [0, 0, 0, 0];
+  for (const { at, change, own: isOwn } of changes) {
+    if (own > 0) time += (at - last) / running;
+    running += change;
+    if (isOwn) own += change;
+    last = at;
+  }
+  return {
+    now: state.status === 'running' && isRunning(name) ? 1 / names.filter(isRunning).length : 0,
+    run: state.now > 0 ? Math.min(1, time / state.now) : 0,
+    sharedWith: names.filter((each) => each !== name && isRunning(each)),
+  };
 }
 
 const BIN_SIZES = [250, 500, 1000, 2000, 5000, 10_000, 30_000, 60_000, 300_000];

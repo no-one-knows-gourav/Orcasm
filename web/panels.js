@@ -1,12 +1,13 @@
 // The panels on the right and at the bottom. They describe the whole team, or
 // whatever is selected in the scene.
 import { barChart, laneChart, timeChart } from './charts.js';
+import { createChip } from './chip.js';
 import { create, createFold, formatMB, formatNumber, formatSeconds, setText } from './dom.js';
 import { createHud, ENGINE_NAMES } from './hud.js';
 import { toolsOf } from './layout.js';
 import { permissionsOf } from './permissions.js';
 import { TOOL_NAMES, toolOf } from './scene.js';
-import { inferenceTime, speedOfAnswer, stateLabel, timeOfAnswer, tokenRate, totalMemory } from './state.js';
+import { inferenceTime, occupancy, speedOfAnswer, stateLabel, timeOfAnswer, tokenRate, totalMemory } from './state.js';
 
 const ANSWER_PARTS = [
   { label: 'Waiting', className: 'series-waiting' },
@@ -169,6 +170,85 @@ function overview(graph, folder) {
 
 // --- One agent
 
+const CHIP_PARTS = { 'metal-gpu': ['gpu', 'GPU'], 'ane-coreml': ['ane', 'Neural Engine'], 'cpu-efficiency': ['cpu', 'CPU'] };
+
+const formatShare = (share) => (share > 0 && share < 0.01 ? 'under 1%' : `${Math.round(share * 100)}%`);
+const formatSize = (mb) => (mb < 1000 ? formatMB(mb) : `${(mb / 1000).toFixed(1)} GB`);
+
+/** A name, a value, a bar, and a line that says what the bar compares. */
+function meter(label) {
+  const [value, fill, detail] = [create('strong'), create('i'), create('p', 'detail')];
+  return {
+    element: create('li', 'meter', [create('div', '', [create('span', '', label), value]), create('span', 'bar', [fill]), detail]),
+    update(text, share, explanation) {
+      setText(value, text);
+      fill.style.width = `${Math.min(1, share) * 100}%`;
+      setText(detail, explanation);
+    },
+  };
+}
+
+/** What one agent uses of the chip. Recordings of older versions have no `hardware`. */
+function chipPanel(graph, agent) {
+  const { name, engine, model, resources } = agent;
+  const [part, partName] = CHIP_PARTS[engine] ?? ['cpu', engine];
+  const totalMB = graph.hardware?.memoryMB;
+  const modelMB = graph.hardware?.modelsMB[model] ?? 0;
+  const alsoUse = names(
+    graph.nodes.filter((node) => node.kind === 'agent' && node.name !== name && node.model === model && node.engine === engine).map((node) => node.name),
+  );
+  const chip = createChip({ signs: ['memory', part], signScale: 1.5 });
+  const compute = meter(partName);
+  const context = meter('Memory for its context');
+  const weights = meter('Memory for its model');
+  const meters = [compute, context, ...(modelMB ? [weights] : [])];
+  if (modelMB) {
+    weights.update(
+      `about ${formatSize(modelMB)}`,
+      modelMB / totalMB,
+      `${formatShare(modelMB / totalMB)} of this Mac's ${Math.round((totalMB * 1e6) / 2 ** 30)} GB${alsoUse ? `, shared with ${alsoUse}` : ''}`,
+    );
+  }
+  return {
+    element: createFold('On the chip', [
+      create('div', '', [chip.element]),
+      create('ul', 'meters', meters.map(({ element }) => element)),
+      create('p', 'hint', 'Lit cores show a share, not which cores are busy. Only what your team uses is counted.'),
+    ], { open: true }),
+    update(state) {
+      const { contextMB, state: agentState } = state.nodes.get(name);
+      const { now, run, sharedWith } = occupancy(graph, state, name);
+      const hasEnded = state.status === 'ended';
+      const share = hasEnded ? run : now;
+      chip.element.classList.toggle('still', now === 0);
+      chip.light(part, share, `${partName} ${formatShare(share)}`);
+      const usedMB = modelMB + contextMB;
+      chip.light('memory', totalMB ? usedMB / totalMB : 0, usedMB ? `Memory ${formatSize(usedMB)}` : 'Memory');
+
+      const sofar = `${formatShare(run)} of the run so far`;
+      const others = names(sharedWith);
+      compute.update(
+        formatShare(share),
+        share,
+        state.status === 'idle'
+          ? 'Nothing runs yet'
+          : hasEnded
+            ? 'On average over the whole run'
+            : now > 0
+              ? `${others ? `Now, shared with ${others}` : 'Now, all for itself'} · ${sofar}`
+              : `${others ? `Now used by ${others}` : 'Not used now'} · ${sofar}`,
+      );
+      context.update(
+        formatMB(contextMB),
+        contextMB / resources.softCapMB,
+        agentState === 'EVICTED'
+          ? 'Saved on disk, to make room for others'
+          : `${formatShare(contextMB / resources.softCapMB)} of its limit of ${formatNumber(resources.softCapMB)} MB`,
+      );
+    },
+  };
+}
+
 function agentPanels(graph, agent) {
   const { name, resources } = agent;
   const numbers = tiles('Now', ['State', 'Inference', 'Token speed', 'First word', 'Tokens read', 'Written']);
@@ -176,6 +256,7 @@ function agentPanels(graph, agent) {
   const times = barChart({ title: 'Time per answer', parts: ANSWER_PARTS, format: formatSeconds });
   const memory = timeChart({ title: 'Context memory', note: 'MB', format: formatMB, steps: true });
   const entries = activity('Activity');
+  const chip = chipPanel(graph, agent);
 
   const settings = createFold('Settings', [
     list({
@@ -201,13 +282,14 @@ function agentPanels(graph, agent) {
   ]);
   const instructions = createFold('Instructions', [create('pre', 'instructions', agent.instructions || 'none')]);
   return {
-    right: [settings, flow, rights, instructions, entries.element],
+    right: [chip.element, settings, flow, rights, instructions, entries.element],
     bottom: [numbers.element, tokens.element, times.element, memory.element],
     update(state) {
       const node = state.nodes.get(name);
       const duration = durationOf(state);
       const { answers, tokenTimes } = node;
       const average = averageSpeed(answers);
+      chip.update(state);
       const started = answers.filter(({ waited }) => waited !== undefined);
       numbers.update([
         stateLabel(node.state),

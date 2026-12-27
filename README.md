@@ -14,7 +14,7 @@ Neural Engine of your Mac, shows you every step, and asks before it goes on.
 | | |
 |---|---|
 | **On your Mac** | No cloud, no account, no API key, and no costs per message |
-| **A live map of your team** | See who works on what, how fast, and with how much memory |
+| **A live map of your team** | See who works on what, how fast, and how much of the chip and memory each agent uses |
 | **You decide** | Read what an agent changed before the team goes on |
 | **Only what you allow** | macOS keeps agents out of all other files, commands and the network |
 | **More than text** | Agents take in images, recordings and videos, and use your own tools |
@@ -72,6 +72,13 @@ Open the link from the terminal and give the team this task: *The function multi
 src/math.mjs adds instead of multiplying. Fix it.*
 
 ![The page of orcasm dev: an agent fixed the bug, and the team waits for approval](docs/images/dev.png)
+
+Click an agent to see what it uses of your Mac. Here, two agents share the GPU while a third
+writes on the Neural Engine:
+
+![The details of an agent: a drawing of the chip with half of the GPU lit up, and bars for the memory of its context and its model](docs/images/chip.png)
+
+[What the numbers mean](docs/guide.md#watch-and-control-a-team-in-the-browser)
 
 ## In your own code
 

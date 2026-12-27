@@ -39,6 +39,7 @@ const SCRIPTS = [
   'app',
   'approval',
   'charts',
+  'chip',
   'diff',
   'dom',
   'drag',

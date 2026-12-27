@@ -22,6 +22,15 @@ export interface GraphDescription {
   name: string;
   nodes: (AgentDescription | GateDescription)[];
   edges: { from: string; to: string; channel: Channel }[];
+  /** Only known by `orcasm dev`. */
+  hardware?: HardwareDescription;
+}
+
+export interface HardwareDescription {
+  /** All of the memory of this Mac. */
+  memoryMB: number;
+  /** About how much each model needs, by name. Agents with the same model share it. */
+  modelsMB: Record<string, number>;
 }
 
 type AgentDescription = Pick<

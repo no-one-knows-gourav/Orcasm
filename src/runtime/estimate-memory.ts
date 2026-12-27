@@ -1,6 +1,7 @@
 import { totalmem } from 'node:os';
 import { findModel } from '../engines/find-model.js';
 import type { Graph } from '../graph/graph.js';
+import type { HardwareDescription } from './events.js';
 import { CONTEXT_SHARE_OF_MEMORY } from './model-pool.js';
 
 // macOS and other apps need the rest.
@@ -25,6 +26,16 @@ export function estimateMemory(graph: Graph, totalMB = totalmem() / 1e6): Memory
     contextsMB: Math.round(Math.min(wantedMB, totalMB * CONTEXT_SHARE_OF_MEMORY)),
     availableMB: Math.round(totalMB * USABLE_SHARE_OF_MEMORY),
   };
+}
+
+/** What the page needs to show how much of this Mac an agent uses. */
+export function describeHardware(graph: Graph): HardwareDescription {
+  const agents = graph.nodes.filter((node) => node.kind === 'agent');
+  const sizes = agents.flatMap(({ model }): [string, number][] => {
+    const found = findModel(model);
+    return found ? [[model, found.sizeMB]] : [];
+  });
+  return { memoryMB: Math.round(totalmem() / 1e6), modelsMB: Object.fromEntries(sizes) };
 }
 
 /** Returns null if the team should fit. */

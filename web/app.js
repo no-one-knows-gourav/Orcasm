@@ -248,9 +248,9 @@ const setZoom = (factor, point) => {
 byId('zoom-in').addEventListener('click', () => setZoom(1.25));
 byId('zoom-out').addEventListener('click', () => setZoom(0.8));
 byId('zoom-fit').addEventListener('click', () => setZoom(null));
-enableZooming(viewport, setZoom);
 
 const viewport = byId('viewport');
+enableZooming(viewport, setZoom);
 enableDragging(viewport, () => selected !== null && select(null));
 
 new ResizeObserver(() => {

@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { diffLines } from '../web/diff.js';
 import { niceMaximum } from '../web/charts.js';
+import { litCores } from '../web/chip.js';
 import { arrange, layout } from '../web/layout.js';
 import { parseInline, parseMarkdown } from '../web/markdown.js';
 import { permissionsOf } from '../web/permissions.js';
 import { entriesFor } from '../web/thread.js';
 import {
   inferenceTime,
+  occupancy,
   stateAfter,
   timeOfAnswer,
   tokenRate,
@@ -124,6 +126,42 @@ test('the floor plan gives every permission its own tool, and nothing overlaps',
       }
     });
   }
+});
+
+test('how much of the chip an agent uses', () => {
+  const agent = (name, engine) => ({ kind: 'agent', name, engine });
+  const team = { name: 'g', nodes: [agent('a', 'metal-gpu'), agent('b', 'metal-gpu'), agent('c', 'ane-coreml')], edges: [] };
+  const state = (node, name, at) => ({ type: 'state', node, state: name, at });
+  const events = [
+    { type: 'start', prompt: 'task', at: 0 },
+    ...['a', 'b', 'c'].map((name) => state(name, 'QUEUED', 0)),
+    state('a', 'RUNNING', 0),
+    state('c', 'RUNNING', 0),
+    state('b', 'RUNNING', 400), // both share the GPU from here
+    state('a', 'SUSPENDED', 800),
+    state('b', 'DONE', 1000),
+    state('c', 'DONE', 1000),
+    { type: 'end', reason: 'complete', error: null, at: 1000 },
+  ];
+  const at = (count, name) => occupancy(team, stateAfter(team, events, count), name);
+  assert.deepEqual(at(0, 'a'), { now: 0, run: 0, sharedWith: [] });
+  assert.deepEqual(at(7, 'a'), { now: 0.5, run: 1, sharedWith: ['b'] });
+  assert.deepEqual(at(7, 'c'), { now: 1, run: 1, sharedWith: [] }); // on its own part
+  assert.deepEqual(at(8, 'a'), { now: 0, run: 0.75, sharedWith: ['b'] });
+  // 400 ms alone and half of 400 ms; half of 400 ms and 200 ms alone.
+  assert.equal(at(events.length, 'a').run, 0.6);
+  assert.equal(at(events.length, 'b').run, 0.4);
+  assert.deepEqual(at(events.length, 'c'), { now: 0, run: 1, sharedWith: [] });
+
+  assert.deepEqual([0, 0.001, 0.5, 1].map((share) => litCores(share, 10)), [0, 1, 5, 10]);
+});
+
+test('a context on disk uses no memory', () => {
+  const state = (name, at) => ({ type: 'state', node: 'a', state: name, at });
+  const token = (at) => ({ type: 'token', node: 'a', text: 'x', contextMB: 5, at });
+  const events = [{ type: 'start', prompt: '', at: 0 }, state('QUEUED', 0), state('RUNNING', 1), token(2), state('EVICTED', 3), token(4), state('RUNNING', 5), token(6)];
+  const memoryAfter = (count) => stateAfter(graph(['a'], []), events, count).nodes.get('a').contextMB;
+  assert.deepEqual([4, 5, 6, 7, 8].map(memoryAfter), [5, 0, 0, 0, 5]); // the token at 4 was collected late
 });
 
 test('measurements for the charts', () => {

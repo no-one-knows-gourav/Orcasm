@@ -23,6 +23,8 @@ export interface ActionResult {
   change?: FileChange;
   /** Told to the agent as well, but not part of the result. */
   note?: string;
+  /** The agent has looked at this in the same turn already. */
+  isRepeated?: boolean;
   /** An opened file, for the model to look at. `text` describes it. */
   media?: OpenedMedia;
 }
@@ -50,6 +52,8 @@ export interface ActionContext {
   maxOutputBytes?: number;
   /** What was done with tools in this turn, so that nothing happens twice. */
   toolsUsed: Set<string>;
+  /** What an agent that changes nothing has looked at in this turn. */
+  lookedAt: Set<string>;
   /** Full paths of the files whose content the agent has seen. We add to it. */
   seenFiles: Set<string>;
 }
@@ -264,9 +268,11 @@ export async function runAction(
   }
   switch (action.type) {
     case 'list':
-      return toResult(await runSandboxed('/bin/ls', ['-1Ap', path], context));
+      return lookOnce(`list ${path}`, context, async () =>
+        toResult(await runSandboxed('/bin/ls', ['-1Ap', path], context)),
+      );
     case 'read':
-      return readFile(path, context);
+      return lookOnce(`read ${path}`, context, () => readFile(path, context));
     case 'write':
       return changeFile(path, () => action.content, context);
     case 'edit':
@@ -286,6 +292,30 @@ export async function runAction(
 }
 
 const NOT_TEXT = 'This is not a text file (UTF-8)';
+
+/**
+ * Small models that can only look, and not change anything, otherwise open the
+ * same file until their steps are used up, and then never answer.
+ */
+async function lookOnce(
+  key: string,
+  { capabilities, tools, lookedAt }: ActionContext,
+  look: () => Promise<ActionResult>,
+): Promise<ActionResult> {
+  const { fsWrite, allowExec } = capabilities;
+  if (fsWrite.length > 0 || allowExec || tools.length > 0) return look();
+  if (lookedAt.has(key)) {
+    return {
+      ok: false,
+      isRepeated: true,
+      text: 'You have seen this already. Answer now, without any tags.',
+    };
+  }
+  const result = await look();
+  if (!result.ok) return result;
+  lookedAt.add(key);
+  return { ...result, note: 'If this is all that you need, answer now without any tags.' };
+}
 
 async function readFile(path: string, context: ActionContext): Promise<ActionResult> {
   const result = await runSandboxed('/bin/cat', [path], context);

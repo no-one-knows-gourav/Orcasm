@@ -32,6 +32,15 @@ npx orcasm init chat        # creates chat.mjs
 node chat.mjs
 ```
 
+| Command | Does |
+|---|---|
+| `npm install orcasm` | Downloads the package into the folder `node_modules` |
+| `npx orcasm setup` | Installs Python packages and a model. Needed only once per Mac |
+| `npx orcasm init chat` | Writes a small program, `chat.mjs`, for you to change |
+| `node chat.mjs` | Runs that program: a chat in your terminal |
+
+[How a program is built](docs/guide.md#how-a-program-is-built) explains the code step by step.
+
 <details>
 <summary><b>What setup does, and how to remove it</b></summary>
 

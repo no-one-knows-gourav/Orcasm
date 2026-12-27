@@ -1,7 +1,7 @@
 // Copy buttons, the menu on small screens, and the search.
 for (const button of document.querySelectorAll('.copy')) {
   button.addEventListener('click', async () => {
-    const code = button.nextElementSibling.textContent;
+    const code = button.parentElement.querySelector('code').textContent;
     await navigator.clipboard.writeText(code);
     button.textContent = 'Copied';
     setTimeout(() => (button.textContent = 'Copy'), 1500);

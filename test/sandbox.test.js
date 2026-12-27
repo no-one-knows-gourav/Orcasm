@@ -19,6 +19,7 @@ import { findMissingReads, runAction } from '../dist/tools/actions.js';
 
 const nothing = { fsRead: [], fsWrite: [], allowExec: false, allowNetwork: false };
 const signal = new AbortController().signal;
+const inTurn = () => ({ tools: [], modalities: [], toolsUsed: new Set(), lookedAt: new Set() });
 let folder;
 
 beforeEach(() => {
@@ -31,13 +32,14 @@ beforeEach(() => {
 afterEach(() => rmSync(folder, { recursive: true }));
 
 const act = (action, capabilities, seenFiles = new Set()) =>
-  runAction(action, { folder, signal, seenFiles, capabilities: { ...nothing, ...capabilities } });
+  runAction(action, { ...inTurn(), folder, signal, seenFiles, capabilities: { ...nothing, ...capabilities } });
 const read = (target, fsRead) => act({ type: 'read', target }, { fsRead });
 const write = (target, fsWrite) => act({ type: 'write', target, content: 'new\n' }, { fsWrite });
 const run = (target, extra) => act({ type: 'run', target }, { allowExec: true, ...extra });
 
 test('reading works inside the allowed folder only', async () => {
-  assert.deepEqual(await read('src/a.txt', ['./src']), { ok: true, text: 'hello\n' });
+  const { ok, text } = await read('src/a.txt', ['./src']);
+  assert.deepEqual({ ok, text }, { ok: true, text: 'hello\n' });
   for (const path of ['secret.txt', 'src/../secret.txt', join(folder, 'secret.txt'), '/etc/passwd']) {
     const result = await read(path, ['./src']);
     assert.equal(result.ok, false, path);
@@ -77,7 +79,7 @@ test('finds files that would be replaced without having been read', async () => 
     content: 'new\n',
   }));
   const capabilities = { ...nothing, fsRead: ['./src'], fsWrite: ['./src'] };
-  const context = { folder, signal, capabilities, seenFiles: new Set() };
+  const context = { ...inTurn(), folder, signal, capabilities, seenFiles: new Set() };
   const reads = await findMissingReads(actions, context);
   assert.deepEqual(reads.map((r) => r.target), ['src/a.txt', './src/a.txt']);
 
@@ -225,7 +227,7 @@ test('permissions keep pointing to the place that they were given for', async ()
   const access = await resolveAccess(folder, capabilities);
   rmSync(join(folder, 'src'), { recursive: true });
   symlinkSync('private', join(folder, 'src'));
-  const context = { folder, signal, capabilities, access, seenFiles: new Set() };
+  const context = { ...inTurn(), folder, signal, capabilities, access, seenFiles: new Set() };
   assert.equal((await runAction({ type: 'read', target: 'src/key.txt' }, context)).ok, false);
 });
 
@@ -233,7 +235,7 @@ test('an agent cannot replace a folder that another agent has permission for', a
   const capabilities = { ...nothing, fsRead: ['.'], fsWrite: ['.'], allowExec: true };
   const other = { ...nothing, fsRead: ['./src'] };
   const access = await resolveAccess(folder, capabilities, [other]);
-  const context = { folder, signal, capabilities, access, seenFiles: new Set() };
+  const context = { ...inTurn(), folder, signal, capabilities, access, seenFiles: new Set() };
   const command = 'mv src old; ln -s /etc src; test -L src && echo replaced';
   const { text } = await runAction({ type: 'run', target: command }, context);
   assert.doesNotMatch(text, /^replaced/m);
@@ -242,7 +244,7 @@ test('an agent cannot replace a folder that another agent has permission for', a
 test('protected files cannot be changed or moved away', async () => {
   const capabilities = { ...nothing, fsRead: ['.'], fsWrite: ['.'], allowExec: true };
   const access = await resolveAccess(folder, capabilities, [], [join(folder, 'src/a.txt')]);
-  const context = { folder, signal, capabilities, access, seenFiles: new Set() };
+  const context = { ...inTurn(), folder, signal, capabilities, access, seenFiles: new Set() };
   for (const command of ['echo x > src/a.txt', 'mv src/a.txt b.txt', 'mv src moved']) {
     assert.equal((await runAction({ type: 'run', target: command }, context)).ok, false, command);
   }

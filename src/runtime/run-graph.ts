@@ -211,6 +211,7 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
       access: accessOf.get(node),
       signal,
       toolsUsed: new Set(),
+      lookedAt: new Set(),
       seenFiles: seen,
       // A token is about 4 bytes, so this is at most half of the context.
       maxOutputBytes: Math.min(64 * 1024, resources.maxContextTokens * 2),
@@ -236,6 +237,7 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
       add({ ...message, content });
     }
     const memory = { conversation, turnStart };
+    const looked: Outcome[] = []; // files and folders, in this turn
 
     if (capabilities.fsRead.length > 0) {
       // A token is about 4 bytes, so this is at most a quarter of the context.
@@ -243,6 +245,7 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
       const reads = await perform(node, mentioned, context);
       const allowed = reads.filter(({ result }) => result.ok);
       if (allowed.length > 0) add(...describeReads(allowed));
+      looked.push(...allowed);
     }
 
     // The agent answers, we do what it asked for, it sees the results and
@@ -267,6 +270,28 @@ export async function runGraph(graph: Graph, options: RunOptions): Promise<RunRe
           { role: 'assistant', content: answer },
           createMessage(outcomes, context.maxOutputBytes, afterMedia),
         );
+        looked.push(...outcomes.filter(({ action, result }) => result.ok && isLook(action)));
+        if (outcomes.length > 0 && outcomes.every(({ result }) => result.isRepeated)) {
+          // It goes in circles. Without the explanation of the tags, and with
+          // everything that it saw in one message, small models do answer.
+          const { instructions } = node;
+          const plain: ChatMessage[] = [
+            ...(instructions ? [{ role: 'system' as const, content: instructions }] : []),
+            ...conversation.slice(0, turnStart).filter(({ role }) => role !== 'system'),
+          ];
+          const turnStartOfPlain = plain.length;
+          const results = looked.map(({ action, result }) => `${action.target}:\n${result.text}`);
+          // A token is about 4 bytes, so this is at most half of the context.
+          const seenText = results.join('\n\n').slice(0, resources.maxContextTokens * 2);
+          plain.push({ role: 'user', content: `${seenText}\n\n${text}` });
+          const last = await answerWithinLimit(
+            node,
+            { conversation: plain, turnStart: turnStartOfPlain },
+            seen,
+          );
+          add({ role: 'assistant', content: last });
+          return last;
+        }
       }
     }
   }
@@ -541,6 +566,8 @@ function createMessage(outcomes: Outcome[], maxLength?: number, afterMedia = '')
   const content = texts.join('\n\n');
   return { role: 'user', content, ...(images.length > 0 ? { images } : {}) };
 }
+
+const isLook = ({ type }: Action) => type === 'read' || type === 'list';
 
 /** Files, as if the agent had asked to read them. */
 function describeReads(outcomes: Outcome[]): ChatMessage[] {

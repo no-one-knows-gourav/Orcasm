@@ -7,7 +7,7 @@
 //     store.add(event);                              // from onEvent
 import { updateApprovals } from './approval.js';
 import { create } from './dom.js';
-import { enableDragging } from './drag.js';
+import { enableDragging, enableZooming } from './drag.js';
 import { createHud } from './hud.js';
 import { createPermissionMatrix } from './permissions.js';
 import { createScene } from './scene.js';
@@ -98,14 +98,18 @@ export class TopologyCanvas extends TeamElement {
       this.selected = id;
       this.send('orcasm-select', { id });
     };
+    const setZoom = (factor, point) => {
+      const isZoomed = scene.setZoom(factor, point);
+      buttons.at(-1).classList.toggle('primary', isZoomed); // the way back
+    };
     const zoom = (label, text, factor) => {
       const button = create('button', '', text);
       button.type = 'button';
       button.setAttribute('aria-label', label);
-      button.addEventListener('click', () => scene.setZoom(factor));
+      button.addEventListener('click', () => setZoom(factor));
       return button;
     };
-    const buttons = [zoom('Larger', '+', 1.25), zoom('Smaller', '−', 0.8), zoom('Fit', 'Fit', null)];
+    const buttons = [zoom('Larger', '+', 1.25), zoom('Smaller', '−', 0.8), zoom('Show everything', 'Fit', null)];
     root.replaceChildren(viewport, create('div', 'zoom', buttons));
     const scene = createScene({
       graph: store.graph,
@@ -114,6 +118,7 @@ export class TopologyCanvas extends TeamElement {
       onTask: () => select(null),
     });
     enableDragging(viewport, () => this.#selected !== null && select(null));
+    enableZooming(viewport, setZoom);
     this.#observer?.disconnect();
     this.#observer = new ResizeObserver(() => scene.resize());
     this.#observer.observe(viewport);
@@ -191,7 +196,7 @@ function getHostStyles() {
       :host(orcasm-stream-thread) { overflow-y: auto; }
       .viewport { height: 100%; overflow: auto; display: flex; cursor: grab; scrollbar-color: var(--line) #0000; }
       .viewport:active { cursor: grabbing; }
-      .zoom { position: absolute; right: .8rem; bottom: .8rem; display: flex; gap: .3rem; }
+      .zoom { position: absolute; right: .8rem; top: .8rem; display: flex; gap: .3rem; }
       .gate { background: var(--surface); border-radius: 0 10px 10px 0; }
     `);
   }

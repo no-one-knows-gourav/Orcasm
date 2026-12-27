@@ -1,6 +1,6 @@
 import { updateApprovals } from './approval.js';
 import { byId, create, formatMB, formatNumber, formatSeconds, setText } from './dom.js';
-import { enableDragging } from './drag.js';
+import { enableDragging, enableZooming } from './drag.js';
 import { createPanels } from './panels.js';
 import { createScene } from './scene.js';
 import { applyEvent, createState, describeEnding, describeEvent, speedNow, stateAfter } from './state.js';
@@ -241,9 +241,14 @@ byId('close').addEventListener('click', () => select(null));
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && selected !== null) select(null);
 });
-byId('zoom-in').addEventListener('click', () => scene?.setZoom(1.25));
-byId('zoom-out').addEventListener('click', () => scene?.setZoom(0.8));
-byId('zoom-fit').addEventListener('click', () => scene?.setZoom(null));
+const setZoom = (factor, point) => {
+  const isZoomed = scene?.setZoom(factor, point) ?? false;
+  byId('zoom-fit').classList.toggle('primary', isZoomed); // the way back
+};
+byId('zoom-in').addEventListener('click', () => setZoom(1.25));
+byId('zoom-out').addEventListener('click', () => setZoom(0.8));
+byId('zoom-fit').addEventListener('click', () => setZoom(null));
+enableZooming(viewport, setZoom);
 
 const viewport = byId('viewport');
 enableDragging(viewport, () => selected !== null && select(null));

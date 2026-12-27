@@ -19,4 +19,6 @@ First version.
 - `orcasm init`: small programs to start from
 - `orcasm/ui`: the scene, approval card, conversation, chip monitor and permission table as
   Web Components for your own app
+- [A website](https://no-one-knows-gourav.github.io/Orcasm/) with a guide, a reference and a live demo
+- The scene can be zoomed with two fingers, and `Fit` shows everything again
 - `orcasm doctor`: checks whether this Mac is ready, and whether a team can run on it

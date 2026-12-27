@@ -260,8 +260,29 @@ test('files mentioned in the task are read first, if that is allowed', async (t)
   }).result;
   assert.deepEqual(engine.requests[0].messages.slice(2), [
     { role: 'assistant', content: '<read path="src/b.js"/>' },
-    { role: 'user', content: 'Result of read "src/b.js":\ncode\n' },
+    {
+      role: 'user',
+      content: 'Result of read "src/b.js":\ncode\n\nIf this is all that you need, answer now without any tags.',
+    },
   ]);
+});
+
+test('an agent that only looks at the same things again is asked to answer', async (t) => {
+  const reader = agent('reader', { capabilities: { fsRead: ['.'] } });
+  const look = '<list path="."/><read path="a.txt"/>';
+  const engine = new ScriptedEngine([look, look, 'It says old']);
+  const { result, events } = run(defineGraph('g', (g) => g.add(reader)), {
+    folder: project(t),
+    prompt: 'What does it say?',
+    scheduler: new Scheduler(engine),
+  });
+  assert.deepEqual((await result).turns, [{ node: 'reader', text: 'It says old' }]);
+  assert.deepEqual(events.filter(({ type }) => type === 'action').map(({ ok }) => ok), [true, true, false, false]);
+  // The last question has no explanation of tags, but all that the agent saw.
+  assert.equal(engine.requests.length, 3);
+  const [system, question, ...rest] = engine.requests[2].messages;
+  assert.deepEqual([system, rest], [{ role: 'system', content: 'reader' }, []]);
+  assert.match(question.content, /a\.txt:\nold\n[\s\S]*What does it say\?$/);
 });
 
 test('a yes does not cover changes made while the person was deciding', async (t) => {

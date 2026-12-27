@@ -179,14 +179,17 @@ export function createScene({ graph, viewport, onSelect, onTask }) {
     svg.style.height = `${bounds.height * scale}px`;
     return scale;
   };
-  const setZoom = (factor) => {
-    if (factor === null) zoom = null;
-    else zoom = Math.min(2.5, Math.max(0.4, resize() * factor));
-    const before = [viewport.scrollWidth, viewport.scrollHeight];
-    const centre = [viewport.scrollLeft + viewport.clientWidth / 2, viewport.scrollTop + viewport.clientHeight / 2];
+  // What is at `point` stays there, as in a map. Default: the centre.
+  const setZoom = (factor, point = null) => {
+    const window = viewport.getBoundingClientRect();
+    const { x, y } = point ?? { x: window.x + window.width / 2, y: window.y + window.height / 2 };
+    const before = svg.getBoundingClientRect();
+    zoom = factor === null ? null : Math.min(2.5, Math.max(0.4, resize() * factor));
     resize();
-    viewport.scrollLeft = (centre[0] / before[0]) * viewport.scrollWidth - viewport.clientWidth / 2;
-    viewport.scrollTop = (centre[1] / before[1]) * viewport.scrollHeight - viewport.clientHeight / 2;
+    const after = svg.getBoundingClientRect();
+    viewport.scrollLeft += after.x + ((x - before.x) / before.width) * after.width - x;
+    viewport.scrollTop += after.y + ((y - before.y) / before.height) * after.height - y;
+    return zoom !== null;
   };
   resize();
 

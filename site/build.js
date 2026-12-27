@@ -12,10 +12,14 @@ const project = JSON.parse(read('package.json'));
 const GITHUB = 'https://github.com/no-one-knows-gourav/Orcasm';
 const SITE = 'https://no-one-knows-gourav.github.io/Orcasm/';
 
-/** Which headings of which file make up each page. The first one becomes its title. */
+/**
+ * Which headings of which file make up each page, with the smaller headings below
+ * them that are not named here. The first one becomes its title.
+ */
 const GROUPS = {
   Start: [page('get-started', 'README.md', ['Get started', 'Watch a team at work'])],
   Guide: [
+    page('basics', 'docs/guide.md', ['How a program is built']),
     page('chat', 'docs/guide.md', ['Chat with an agent']),
     page('media', 'docs/guide.md', ['Images, recordings and videos']),
     page('tools', 'docs/guide.md', ['Tools']),
@@ -27,13 +31,13 @@ const GROUPS = {
     page('openai', 'docs/guide.md', ['Use it with OpenAI-compatible tools']),
   ],
   Reference: [
-    page('commands', 'docs/reference.md', ['Commands'], { whole: true }),
-    page('api', 'docs/reference.md', ['API'], { whole: true }),
-    page('troubleshooting', 'docs/reference.md', ['Troubleshooting'], { whole: true }),
+    page('commands', 'docs/reference.md', ['Commands']),
+    page('api', 'docs/reference.md', ['API']),
+    page('troubleshooting', 'docs/reference.md', ['Troubleshooting']),
   ],
 };
-function page(id, file, headings, { whole = false } = {}) {
-  return { id, file, headings, whole };
+function page(id, file, headings) {
+  return { id, file, headings };
 }
 const pages = Object.values(GROUPS).flat();
 
@@ -57,16 +61,18 @@ function sectionsOf(file) {
 const files = new Map([...new Set(pages.map(({ file }) => file))].map((file) => [file, sectionsOf(file)]));
 const places = new Map(); // "docs/guide.md#tools" -> "tools.html"
 const used = new Set();
+const named = new Set(pages.flatMap(({ file, headings }) => headings.map((title) => `${file}#${title}`)));
 for (const each of pages) {
   const all = files.get(each.file);
   const parts = each.headings.flatMap((title) => {
     const start = all.findIndex((section) => section.title === title);
     if (start < 0) throw new Error(`${each.file} has no heading "${title}"`);
     let end = start + 1;
-    while (each.whole && all[end]?.level > all[start].level) end++;
+    while (all[end]?.level > all[start].level && !named.has(`${each.file}#${all[end].title}`)) end++;
     return all.slice(start, end);
   });
   parts.forEach((part, i) => {
+    if (places.has(`${each.file}#${slug(part.title)}`)) throw new Error(`${each.file} has two headings "${part.title}"`);
     used.add(part);
     places.set(`${each.file}#${slug(part.title)}`, `${each.id}.html${i ? `#${slug(part.title)}` : ''}`);
   });
@@ -78,7 +84,7 @@ for (const file of ['docs/guide.md', 'docs/reference.md']) {
   const missing = files.get(file).find((section) => section.level > 1 && !used.has(section));
   if (missing) throw new Error(`"${missing.title}" of ${file} is on no page. Add it to site/build.js`);
 }
-places.set('docs/guide.md#', 'chat.html');
+places.set('docs/guide.md#', 'basics.html');
 places.set('docs/reference.md#', 'commands.html');
 
 function resolveLink(href, file) {
@@ -95,7 +101,11 @@ function resolveLink(href, file) {
 // --- Markdown to HTML
 const TOKENS = {
   js: /(?<c>\/\/.*)|(?<s>'[^'\n]*'|`[^`]*`)|(?<k>\b(?:import|from|export|const|let|new|await|async|for|of|try|finally|return|true|false|null)\b)|(?<t>\b[A-Z][A-Za-z]+\b|\b[a-z]\w*(?=\())|(?<n>\b\d+\b)/g,
-  bash: /(?<c>(?<=^|\s)#.*)|(?<k>^(?:npm|npx|node|cd|rm|git|xcode-select)\b)|(?<s>\s--?[a-z][\w-]*)/gm,
+  json: /(?<t>"[^"\n]*"(?=\s*:))|(?<s>"[^"\n]*")|(?<k>\b(?:true|false|null)\b)|(?<n>\b\d+\b)/g,
+  python: /(?<c>#.*)|(?<s>"[^"\n]*")|(?<k>\b(?:from|import|for|in|or|True|False|None)\b)|(?<t>\b[A-Z]\w+\b|\b[a-z]\w*(?=\())|(?<n>\b[\d.]+\b)/g,
+  html: /(?<k><\/?[\w-]+|>)|(?<s>"[^"\n]*")/g,
+  css: /(?<t>--[\w-]+)|(?<k>^[\w-]+(?= \{))/gm,
+  bash: /(?<c>(?<=^|\s)#.*)|(?<k>^(?:npm|npx|node|cd|rm|git|curl|mkdir|echo|xcode-select)\b)|(?<s>\s--?[a-z][\w-]*)/gm,
 };
 export function highlight(code, language) {
   const pattern = TOKENS[language];
@@ -109,8 +119,15 @@ export function highlight(code, language) {
   }
   return html + escape(code.slice(last));
 }
-const codeBlock = (code, language) =>
-  `<div class="code"><button type="button" class="copy">Copy</button><pre tabindex="0"><code>${highlight(code, language)}</code></pre></div>`;
+/** "js hello.mjs" is a program with a file name, and "text Output" is what one prints. */
+function codeBlock(code, info = '') {
+  const [language, ...words] = info.split(' ');
+  const title = words.join(' ');
+  const isOutput = title === 'Output';
+  const top = title ? `<div class="file">${escape(title)}</div>` : '';
+  const copy = isOutput ? '' : '<button type="button" class="copy">Copy</button>';
+  return `<div class="code${isOutput ? ' output' : ''}">${top}${copy}<pre tabindex="0"><code>${highlight(code, language)}</code></pre></div>`;
+}
 
 function toHtml(markdown, file) {
   const marked = new Marked({
@@ -215,7 +232,7 @@ writeFileSync(`${dist}index.html`, layout({ title: 'teams of AI agents that run 
 writeFileSync(`${dist}404.html`, layout({ title: 'Not found', description: 'This page does not exist.', id: '404', body: '<main id="content"><article><h1>This page swam away</h1><p>It does not exist, or not any more. Try the search above, or <a href="get-started.html">get started</a>.</p></article></main>' }).replace('<head>', '<head>\n<base href="/Orcasm/">'));
 writeFileSync(`${dist}search.json`, JSON.stringify(search));
 
-for (const name of ['style.css', 'site.js', 'demo.js', 'demo-run.json']) cpSync(`${root}site/${name}`, dist + name);
+for (const name of ['style.css', 'orca.svg', 'site.js', 'demo.js', 'demo-run.json']) cpSync(`${root}site/${name}`, dist + name);
 for (const name of readdirSync(`${root}web`)) if (/\.(js|woff2|svg|txt)$/.test(name)) cpSync(`${root}web/${name}`, `${dist}ui/${name}`);
 cpSync(`${root}docs/images`, `${dist}images`, { recursive: true });
 

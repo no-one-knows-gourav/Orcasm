@@ -13,7 +13,7 @@
   ],
   "license": "MIT",
   "author": "Saigourav Sahoo",
-  "homepage": "https://github.com/no-one-knows-gourav/Orcasm#readme",
+  "homepage": "https://no-one-knows-gourav.github.io/Orcasm/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/no-one-knows-gourav/Orcasm.git"
@@ -56,11 +56,13 @@
     "clean": "rm -rf dist",
     "build": "npm run clean && tsc && node scripts/build-native.js",
     "prepack": "npm run build",
+    "site": "node site/build.js",
     "test": "npm run build && node --test \"test/*.test.js\"",
     "prepublishOnly": "npm test"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
+    "marked": "^18.4.4",
     "typescript": "^7.1.2"
   }
 }

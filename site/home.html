@@ -1,0 +1,57 @@
+<main id="content">
+<section class="hero">
+<h1>Teams of AI agents that run on <em>your Mac</em></h1>
+<p class="lead">Using Apple Silicon for seamless workflows. Describe a team in a few lines of JavaScript, watch it work, and decide what it may do.</p>
+<div class="actions"><a class="button" href="get-started.html">Get started</a><a class="button plain" href="https://github.com/no-one-knows-gourav/Orcasm">See it on GitHub</a></div>
+</section>
+
+<section class="demo" aria-labelledby="demo-title">
+<header><h2 id="demo-title">Try it: this team fixes a bug</h2><p id="demo-status" role="status">Loading …</p><button type="button" id="demo-start" class="button" disabled>Run the team</button></header>
+<div class="stage"><orcasm-topology-canvas></orcasm-topology-canvas><div class="side"><orcasm-human-gate-card></orcasm-human-gate-card><orcasm-stream-thread></orcasm-stream-thread></div></div>
+<p class="small">A replay of a real run on an M3, at its real speed. Your click on Approve or Reject decides how it goes on. These are the same <a href="your-app.html">components</a> that you can use in your own app.</p>
+</section>
+
+<section class="split">
+<div><h2>A few lines, and you have a team</h2><p>Agents do the work. Human gates stop it until you say yes. Connections say who gets what from whom.</p><p><a href="teams.html">How to describe a team</a></p></div>
+<pre data-code="js">
+export const team = defineGraph('fix-and-explain', (g) => {
+  const writer = new AgentNode('writer', {
+    engine: 'metal-gpu',
+    model,
+    resources,
+    instructions: 'You are a programmer who fixes bugs in files.',
+    capabilities: { fsRead: ['./src'], fsWrite: ['./src'] },
+  });
+  const review = new HumanGateNode('review', {
+    message: 'Keep this change and run the tests?',
+    command: 'node math.check.mjs',
+  });
+  g.connect(writer).to(review).via('HUMAN_CHECKPOINT');
+});
+</pre>
+</section>
+
+<section class="reasons">
+<h2>Why run it here, and not in the cloud</h2>
+<dl>
+<div><dt>Nothing leaves your Mac</dt><dd>The models run on it. There is no account, no API key, and no price per message.</dd></div>
+<div><dt>You see what changed</dt><dd>Before a team goes on, you read the changes, the command, and what a yes or a no leads to.</dd></div>
+<div><dt>Limits that hold</dt><dd>An agent only gets the files you list. macOS enforces that with a sandbox. <a href="permissions.html">What agents may do</a></dd></div>
+<div><dt>Both engines of the chip</dt><dd>One model on the GPU and another on the <a href="neural-engine.html">Neural Engine</a> work at the same time.</dd></div>
+<div><dt>Eyes, ears and hands</dt><dd>Agents take in <a href="media.html">images, recordings and videos</a>, and use <a href="tools.html">your own tools</a> or those of macOS.</dd></div>
+<div><dt>Fits into what you have</dt><dd>Use it as a library, as a page in the browser, or as an <a href="openai.html">OpenAI-compatible server</a>.</dd></div>
+</dl>
+</section>
+
+<section class="split">
+<div><h2>Ready in four commands</h2><p>All you need is a Mac with Apple Silicon, macOS 15 and Node.js 22. Setup brings its own Python and a first model, and asks before it downloads.</p><!-- note --></div>
+<pre data-code="bash">
+npm install orcasm
+npx orcasm setup        # once, 1.4 GB
+npx orcasm init chat    # creates chat.mjs
+node chat.mjs
+</pre>
+</section>
+<footer class="bottom"><p>Orcasm is free and open source, under the <a href="https://github.com/no-one-knows-gourav/Orcasm/blob/main/LICENSE">MIT licence</a>. It is in early development: expect changes between versions.</p></footer>
+</main>
+<script type="module" src="demo.js"></script>

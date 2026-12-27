@@ -1,0 +1,25 @@
+# Creates a release on GitHub for a version tag such as v0.1.0, with the text of
+# that version in CHANGELOG.md. It does not publish anything to npm.
+name: Release
+on:
+  push:
+    tags: [v*]
+    branches: [main]
+    paths: [CHANGELOG.md, .github/workflows/release.yml]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          tag="v$version"
+          if ! git ls-remote --exit-code origin "refs/tags/$tag"; then echo "No tag $tag yet"; exit 0; fi
+          if gh release view "$tag" > /dev/null 2>&1; then echo "$tag has a release already"; exit 0; fi
+          awk -v title="## $version " 'index($0, "## ") == 1 { found = index($0, title) == 1; next } found' CHANGELOG.md > notes.md
+          printf '\n**Install it:** `npm install orcasm`, then `npx orcasm setup`\n' >> notes.md
+          gh release create "$tag" --verify-tag --title "Orcasm $version" --notes-file notes.md

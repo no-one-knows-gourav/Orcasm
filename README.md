@@ -9,7 +9,9 @@
 Describe a team of AI agents in a few lines of JavaScript. Orcasm runs it on the GPU and the
 Neural Engine of your Mac, shows you every step, and asks before it goes on.
 
-![On the left, the code of a team. On the right, the same team as an isometric map](docs/images/code-to-map.jpg)
+[![A tour of Orcasm in 56 seconds: code becomes a map, agents fix a bug, you approve it, and the team goes on](docs/images/demo.webp)](https://no-one-knows-gourav.github.io/Orcasm/images/launch.mp4)
+
+<p align="center"><a href="https://no-one-knows-gourav.github.io/Orcasm/images/launch.mp4">Watch it with sound</a> (56 seconds)</p>
 
 | | |
 |---|---|
@@ -99,6 +101,8 @@ await runtime.close();
 
 **A team, with you in the middle**
 
+![On the left, the code of a team. On the right, the same team as an isometric map](docs/images/code-to-map.jpg)
+
 ```js
 import { AgentNode, defineGraph, HumanGateNode, MemoryBudget } from 'orcasm';
 
@@ -139,6 +143,11 @@ export const team = defineGraph('fix-and-explain', (g) => {
 > **Early development.** Expect changes between versions. Small models make mistakes, so keep
 > your project under version control, and read
 > [what agents may do](docs/guide.md#what-agents-may-do) before you let them change files.
+
+## Questions and ideas
+
+Something does not work, or you miss something? [Open an issue](https://github.com/no-one-knows-gourav/Orcasm/issues).
+If Orcasm is useful to you, a star helps others to find it.
 
 ## Development
 
